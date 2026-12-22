@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>NEON DRIFT 3D</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="rally.css">
+<link rel="stylesheet" href="radio.css">
+</head>
+<body class="menu">
+<canvas id="view" aria-label="Вид из кабины на ночную дорогу"></canvas>
+
+<div id="hud" aria-hidden="true">
+  <div class="run"><b id="dist">0 м</b><span id="time">0:00,00</span><i><em id="prog"></em></i><small id="goal"></small></div>
+  <div class="note" id="note"><svg viewBox="0 0 48 48"><path id="arrow" d=""/></svg><div><b id="noteDist"></b><small id="noteSpeed"></small></div></div>
+  <div id="pace"></div>
+  <div class="speed"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="27"/><circle id="rev" cx="32" cy="32" r="27"/></svg><span id="gear">1</span><b id="kmh">0</b><small>км/ч</small></div>
+  <div class="hull"><small>Корпус</small><i><em id="hull"></em></i></div>
+  <div class="drift" id="drift"><small id="angle"></small><b id="points"></b></div>
+  <div id="zone"></div>
+  <p id="legend"><kbd>Мышь</kbd> кнопки, колесо ручки <kbd>K</kbd> играть <kbd>[</kbd><kbd>]</kbd> треки <kbd>−</kbd><kbd>=</kbd> громкость <kbd>O</kbd> своя музыка</p>
+  <div id="tip"></div>
+</div>
+
+<div id="toast" role="status"></div>
+
+<div id="touch"><nav><button data-key="KeyR" aria-label="На дорогу или заново">↺</button><button data-key="Escape" aria-label="Пауза">II</button></nav><div><button data-k="left" aria-label="Влево">‹</button><button data-k="right" aria-label="Вправо">›</button></div><div><button data-k="hand">Ручник</button><button data-k="brake">Тормоз</button></div></div>
+
+<main id="menu">
+  <h1>Neon Drift <span>3D</span></h1>
+  <div class="modes">
+    <section aria-labelledby="hSnow">
+      <h2 id="hSnow">Снег</h2>
+      <button id="rally" type="button"><b>Ралли «Полярная ночь»</b><span>Четыре допа со штурманом и общий зачёт с девятью соперниками.</span><em id="bestRally"></em></button>
+      <button id="winter" type="button"><b>Зимняя дорога</b><span>Лес, посёлок, лёд озера, перевал. Едешь, пока цел.</span><em id="bestWinter"></em></button>
+      <div id="times" role="group" aria-label="Время суток"><button type="button" data-time="evening">Вечер</button><button type="button" data-time="night">Ночь</button><button type="button" data-time="storm">Метель</button></div>
+    </section>
+    <section aria-labelledby="hCity">
+      <h2 id="hCity">Город</h2>
+      <button id="endless" type="button"><b>Бесконечная ночь</b><span>Квартал, тоннели, мост и порт. Попутные машины. Едешь, пока цел.</span><em id="bestEndless"></em></button>
+      <button id="sprint" type="button"><b>Спринт</b><span>3,2 км по одной и той же трассе. Соперник: призрак твоего лучшего заезда.</span><em id="bestSprint"></em></button>
+    </section>
+  </div>
+  <footer>
+    <div class="tools"><button id="music" type="button">Музыка</button><button id="prefs" type="button">Настройки</button></div>
+    <p class="keys"><kbd>W A S D</kbd> ехать <kbd>Пробел</kbd> ручник <kbd>I</kbd> магнитола ближе <kbd>R</kbd> заново или на дорогу <kbd>L</kbd> фары <kbd>V</kbd> дворники <kbd>H</kbd> сигнал <kbd>Esc</kbd> пауза</p>
+    <p class="keys tap">Газ сам. Стрелки поворачивают, «Ручник» помогает начать занос.</p>
+  </footer>
+</main>
+
+<section id="rallyMenu" hidden></section>
+<section id="result" hidden></section>
+<section id="radio" hidden></section>
+
+<section id="card" hidden role="dialog" aria-modal="true" aria-labelledby="cardTitle">
+  <h2 id="cardTitle"></h2>
+  <dl id="cardStats"></dl>
+  <div class="opts" id="opts" hidden>
+    <div class="flag"><span id="lAssist">Помощь водителю</span><button id="assist" type="button" aria-labelledby="lAssist"></button></div>
+    <div class="flag"><span id="lTalk">Штурман</span><button id="talk" type="button" aria-labelledby="lTalk"></button></div>
+    <label>Обзор <input id="fov" type="range" min="50" max="78" step="1"><output id="fovOut"></output></label>
+    <label>Чёткость <input id="scale" type="range" min="45" max="105" step="5"><output id="scaleOut"></output></label>
+    <label>Громкость <input id="v_master" type="range" min="0" max="100" step="5"><output id="v_masterOut"></output></label>
+    <label>Мотор <input id="v_engine" type="range" min="0" max="100" step="5"><output id="v_engineOut"></output></label>
+    <label>Шины <input id="v_tyres" type="range" min="0" max="100" step="5"><output id="v_tyresOut"></output></label>
+    <label>Мир вокруг <input id="v_world" type="range" min="0" max="100" step="5"><output id="v_worldOut"></output></label>
+  </div>
+  <div class="acts"><button id="go" type="button" class="main"></button><button id="again" type="button">Заново</button><button id="music2" type="button">Музыка</button><button id="prefs2" type="button">Настройки</button><button id="sound" type="button"></button><button id="full" type="button">Во весь экран</button><button id="exit" type="button">В меню</button></div>
+</section>
+
+<div id="load" role="status">Прогреваю мотор…</div>
+
+<script src="js/core.js"></script>
+<script src="js/road.js"></script>
+<script src="js/stage.js"></script>
+<script src="js/car.js"></script>
+<script src="js/rally.js"></script>
+<script src="js/shaders.js"></script>
+<script src="js/snow-shaders.js"></script>
+<script src="js/trees.js"></script>
+<script src="js/world.js"></script>
+<script src="js/snow.js"></script>
+<script src="js/dust.js"></script>
+<script src="js/facades.js"></script>
+<script src="js/models.js"></script>
+<script src="js/cabin-shaders.js"></script>
+<script src="js/cabin.js"></script>
+<script src="js/head.js"></script>
+<script src="js/render.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/radio.js"></script>
+<script src="js/radio-ui.js"></script>
+<script src="js/voice.js"></script>
+<script src="js/rally-ui.js"></script>
+<script src="js/input.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
