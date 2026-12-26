@@ -14,8 +14,8 @@ const P = { // всё, чем настраивается машина
   Ch: 1.5, Cl: 1.02, ch: 18, cl: 4.5, kx: 2.9, lag: .46, sens: .17, rear: .985, skew: .7, V0: 2.6,
   // руль: доворот за сносом и за рысканием, сколько его глушит нажатая клавиша, увод колёс при полном нажиме в долях кривой и в радианах, темп нажатия, отпускания и самих колёс, предел угла на месте, темп привыкания рук к покрытию, жёсткость шины, с которой оно считается скользким
   gb: .845, gr: .41, gh: 1, ax: 1.78, amin: .085, press: 4.6, back: 12, rate: 4.2, lock: .58, learn: 4, gk: 14,
-  // мотор: момент, торможение, темп педали вниз и вверх, инерция колёс и мотора; коробка: главная пара, передачи, КПД, сцепление, время и провал тяги при переключении, тяга назад
-  tq: 300, eb: 30, gu: 2.5, gd: 22, Iw: 2.4, Ie: .03, fd: 3.55, gears: [3.35, 2.18, 1.56, 1.2, .97], eff: .9, clutch: 2.1, sh: .16, cut: .36, rear0: 3400,
+  // мотор: момент, торможение, темп педали вниз и вверх, инерция колёс и мотора; коробка: главная пара, передачи, КПД, сцепление, время и провал тяги при переключении (автомат, ручная), тяга назад
+  tq: 300, eb: 30, gu: 2.5, gd: 22, Iw: 2.4, Ie: .03, fd: 3.55, gears: [3.35, 2.18, 1.56, 1.2, .97], eff: .9, clutch: 2.1, sh: .16, cut: .36, shm: .15, cutm: .9, rear0: 3400,
   // тормоза: доля переда, сколько круга им отдаём спереди и сзади, увод в долях кривой, на котором АБС отпускает перед и зад, ручник
   bf: .62, bmf: .965, bmr: .94, absf: 4.6, absr: 1, hb: 1.3,
   // помощь: разрешённое буксование, м/с (своё, от скорости, от сноса, ширина, доля на твёрдом), гашение вращения вообще и на скорости; обратный хлыст: терпимый темп возврата, момент против него и доворот колёс навстречу на твёрдом
@@ -33,18 +33,18 @@ const ease = (k, x, A) => lerp(1, k / len(k, x), A); // АБС: какую до�
 class Car {
   // Поля объявлены заранее: иначе объект уходит в медленный словарный режим и шаг дорожает вдвое
   road; assist = 1; x = 0; z = 0; y = 0; h = 0; u = 0; v = 0; r = 0; st = 0; si = 0; gas = 0; brk = 0; gear = 0; rpm = 900; w = 0; clutch = 1; shift = 0; spin = 0; hull = 100; ax = 0; ay = 0; skid = 0; beta = 0; pitch = 0; roll = 0; air = false; wrecked = false; hits = []; wheels = null; loc = null;
-  sh = 0; ch = 1; rx = 1; rz = 0; vy = 0; p = 0; q = 0; dp = 0; dq = 0; sf = 0; sr = 0; J = 1; fx = 0; fy = 0; tx = 0; ty = 0; used = 0; ret = 0; feel = 12; fly = 0; fall = 0; rev = false; still = 0; bank = 0; lean = 0; dent = 0; calm = 0; wood = null;
+  sh = 0; ch = 1; rx = 1; rz = 0; vy = 0; p = 0; q = 0; dp = 0; dq = 0; sf = 0; sr = 0; J = 1; fx = 0; fy = 0; tx = 0; ty = 0; used = 0; ret = 0; feel = 12; fly = 0; fall = 0; rev = false; still = 0; held = false; bank = 0; lean = 0; dent = 0; calm = 0; wood = null; manual = false; since = 9; want = 0; foot = 0; over = 0; bite = 200; tick = 0;
   N = quad(); mu = quad(); lo = quad(); dr = quad(); gy = quad(); gd = quad(); e = quad(); o = { x: 0, z: 0, s: 0, d: 0, mu: 1, loose: 0, drag: 0, kind: '' }; F = { lo: 0, C: 1.5, B: 12, x: 0 }; R = { lo: 0, C: 1.5, B: 12, x: 0 };
   constructor(road, s = 12, d = 0) { this.road = road; this.reset(s, d); }
   reset(s, d = 0) {
-    const c = this.road.at(s); Object.assign(this, { x: c.x + Math.cos(c.h) * d, z: c.z + Math.sin(c.h) * d, h: c.h, u: 0, v: 0, r: 0, st: 0, si: 0, gas: 0, brk: 0, gear: 0, hull: 100, ax: 0, ay: 0, skid: 0, beta: 0, hits: [], wrecked: false, rev: false, still: 0, bank: 0, lean: 0, dent: 0, calm: 0, wood: new Map() });
+    const c = this.road.at(s); Object.assign(this, { x: c.x + Math.cos(c.h) * d, z: c.z + Math.sin(c.h) * d, h: c.h, u: 0, v: 0, r: 0, st: 0, si: 0, gas: 0, brk: 0, gear: 0, hull: 100, ax: 0, ay: 0, skid: 0, beta: 0, hits: [], wrecked: false, rev: false, still: 0, held: false, since: 9, want: 0, foot: 0, over: 0, bank: 0, lean: 0, dent: 0, calm: 0, wood: new Map() });
     this.wheels = X.map(() => ({ x: this.x, z: this.z, load: 0, slip: 0, spin: 0, kind: '', loose: 0, travel: 0 })); this.loc = this.road.locate(this.x, this.z, Math.floor(s / DS)); this.sync();
   }
   get speed() { return len(this.u, this.v); }
   sync() { // u и v поставили вручную: колёса, мотор и подвеска принимают их как давно установившиеся
     const c = this, g = c.gy, n = Math.max(Math.abs(c.u), P.V0); c.probe(0); c.axle(0, c.F); c.feel = c.F.B; c.p = (g[0] + g[1] - g[2] - g[3]) / (2 * L); c.q = (g[1] + g[3] - g[0] - g[2]) / (4 * P.tw); c.y = (g[0] + g[1] + g[2] + g[3]) / 4 + c.p * (P.lr - P.lf) / 2;
     c.vy = c.u * c.p + c.v * c.q; c.dp = c.dq = c.fly = c.shift = c.spin = c.ret = 0; c.air = false; c.pitch = Math.atan(c.p); c.roll = -Math.atan(c.q); for (let i = 0; i < 4; i++) { c.gd[i] = c.vy; c.N[i] = c.wheels[i].load = N0[i]; c.wheels[i].travel = 0; }
-    c.w = c.u / P.rw; c.clutch = 1; c.rpm = Math.max(900, Math.abs(c.w) * P.gears[c.gear] * P.fd * 60 / TAU); c.sf = (c.v + P.lf * c.r) / n; c.sr = (c.v - P.lr * c.r) / n;
+    c.w = c.u / P.rw; c.clutch = 1; c.rpm = Math.max(900, Math.abs(c.w) * P.gears[Math.max(0, c.gear)] * P.fd * 60 / TAU); c.sf = (c.v + P.lf * c.r) / n; c.sr = (c.v - P.lr * c.r) / n;
   }
   /* spot: точка кузова (вперёд a, вправо b) в координатах дороги; aim перед этим запоминает курсы. Стык отрезков оси сглажен: иначе в поворотах высота под колесом прыгает */
   aim() { const c = this; c.sh = Math.sin(c.h); c.ch = Math.cos(c.h); c.rx = Math.cos(c.loc.h); c.rz = Math.sin(c.loc.h); }
@@ -67,9 +67,9 @@ class Car {
   step(dt, inp) {
     const c = this, H = dt / SUB, dead = c.wrecked, spd = c.speed, gas = dead ? 0 : inp.gas, brake = dead ? .8 : inp.brake, hand = !dead && !!inp.hand;
     c.gas += clamp(gas - c.gas, -P.gd * dt, P.gu * dt); c.brk += clamp(brake - c.brk, -10 * dt, 8 * dt); c.probe(dt); c.axle(0, c.F); c.axle(2, c.R); c.steer(dt, dead ? 0 : inp.steer);
-    // Педаль тормоза на месте включает задний ход, ручник его не пускает
-    c.still = spd < .9 ? c.still + dt : 0; if (brake < .1 || gas > .1 || hand || dead) c.rev = false; else if (c.still > .06) c.rev = true; // по полной скорости: летящая боком машина не стоит, хотя u у неё ноль
-    const T = c.motor(dt, hand), Fb = c.rev ? 0 : c.brk * 1.12 * W, stop = spd < .4 && (hand || !gas && !c.rev && c.gas < .05);
+    // С автоматом педаль тормоза на месте включает задний ход, ручник его не пускает. Если ею только что тормозили, сначала постоим: остановка не должна сама переходить в езду назад
+    const back = c.rev && !c.manual; if (brake < .1) c.held = false; else if (spd > 2 && !back) c.held = true; c.still = spd < .9 ? c.still + dt : 0; if (c.manual) c.rev = c.gear === -2; else if (brake < .1 && c.u > -.5 || gas > .1 || hand || dead) c.rev = false; /* пока катимся назад, новое нажатие везёт дальше, а не тормозит */ else if (c.still > (c.held ? .45 : .06)) { c.rev = true; c.gear = 0; } // по полной скорости: летящая боком машина не стоит, хотя u у неё ноль
+    const pull = c.rev && !c.manual, T = c.motor(dt, hand), Fb = pull ? 0 : c.brk * 1.12 * W, stop = spd < .4 && (hand || !gas && !pull && c.gas < .05 && (c.gear !== -1 || brake > .1));
     for (let n = 0; n < SUB; n++) { c.plan(H, T, Fb, hand, stop); c.body(H, n * H); }
     const k = Math.min(1, dt * 18); c.ax = lerp(c.ax, c.fx / P.m, k); c.ay = lerp(c.ay, c.fy / P.m, k); c.loc = c.road.locate(c.x, c.z, c.loc.i ?? 0); if ((c.calm -= dt) < 0) c.dent = 0; c.contacts(dt); c.beta = c.speed > 1.5 ? Math.atan2(c.v, Math.abs(c.u)) : 0; c.pitch = Math.atan(c.p); c.roll = -Math.atan(c.q);
     // Для звука и брызг: 1 это полное скольжение. Рабочая пробуксовка на твёрдом, пока она в пределах сцепления, не слышна
@@ -86,11 +86,33 @@ class Car {
     const turn = lerp(lerp(P.lock, .3, smooth(3, 9, -c.u)), lerp(.42, Math.max(P.amin, P.ax / B), A), smooth(3, 8, spd) * smooth(0, 2, c.u)); c.st += clamp(clamp(cast * free + c.si * turn + A * P.ws * (1 - smooth(.05, .5, c.F.lo)) * c.ret, -.62, .62) - c.st, -P.rate * dt, P.rate * dt);
   }
   motor(dt, hand) { // обороты и коробка; возвращает момент на задних колёсах, Н·м
-    const c = this, g = c.gear, thr = c.rev ? c.brk : c.gas, ratio = P.gears[c.rev ? 0 : g] * P.fd, k = ratio * 60 / TAU, er = Math.abs(c.w) * k, road = Math.abs(c.u) / P.rw * k; c.shift = Math.max(0, c.shift - dt); c.clutch = hand ? 0 : Math.min(1, c.clutch + dt * P.clutch); c.J = P.Iw + P.Ie * ratio * ratio * c.clutch;
-    if (!c.shift && !hand && !c.air) { if (g < 4 && c.u > 0 && er > 6500 && road > 5500) { c.gear++; c.shift = P.sh; } else if (g && Math.abs(c.beta) < .25 && road * P.gears[g - 1] / P.gears[g] < (c.gas > .5 ? g > 1 ? 5000 : 4300 : 3300)) { c.gear--; c.shift = P.sh; } } // вниз в заносе не переключаем: тяга дёрнула бы корму. А после разворота машина катится хвостом вперёд, и там нужна первая
-    c.rpm += (clamp(lerp(950 + thr * 3600, Math.max(er, 950 + thr * 1500), c.clutch), 900, 7300) - c.rpm) * Math.min(1, dt * 20); if (c.rev) return c.u > -8 ? -P.rear0 * P.rw * c.brk : 0;
-    return (torque(Math.max(er, 1500)) * c.gas * (1 - P.cut * Math.sin(Math.PI * c.shift / P.sh)) * (1 - smooth(6700, 7200, er)) - P.eb * er / 7000 * (1 - c.gas) * Math.sign(c.w)) * ratio * P.eff * c.clutch;
+    const c = this, M = c.manual, g = c.gear, R = c.rev, free = g === -1, thr = R && !M ? c.brk : c.gas, ratio = free ? 0 : P.gears[R ? 0 : g] * P.fd, k = ratio * 60 / TAU, er = Math.abs(c.w) * k, sh = M ? P.shm : P.sh; c.shift = Math.max(0, c.shift - dt); c.since += dt; c.clutch = hand ? 0 : Math.min(1, c.clutch + dt * P.clutch); c.J = P.Iw + P.Ie * ratio * ratio * c.clutch;
+    if (!M && !R && !hand && !c.air) c.box(dt, er, Math.abs(c.u) / P.rw * k);
+    let to = free ? 950 + thr * 6300 : lerp(950 + thr * 3600, Math.max(er, 950 + thr * 1500), c.clutch); if (to > 7050 && thr > .4) to = (c.tick = (c.tick + dt * 14) % 1) < .5 ? 7300 : 6700; // отсечка: стрелка дрожит
+    c.rpm += (clamp(to, 900, 7300) - c.rpm) * Math.min(1, dt * (free ? 7 : 20)); if (free) return 0; if (R) return c.u > -8 ? -P.rear0 * P.rw * thr : 0;
+    const lug = M && g ? lerp(g > 1 ? .5 : .85, 1, smooth(500, 1700, er)) : 1; // внатяг мотор почти не тянет
+    return (torque(Math.max(er, 1500)) * c.gas * lug * (1 - (M ? P.cutm : P.cut) * Math.sin(Math.PI * Math.min(1, c.shift / sh))) * (1 - smooth(6700, 7200, er)) - P.eb * er / 7000 * (1 - c.gas) * Math.sign(c.w)) * ratio * P.eff * c.clutch;
   }
+  /* Автомат. Передачу готовит заранее: на торможении и на сбросе газа. В дуге и в заносе держит её: скачок тяги посреди поворота срывал корму от простого нажатия на газ.
+     Вверх уходит, когда следующей передачи хватает сорвать колёса: на снегу это рано, на асфальте у красной черты */
+  box(dt, er, road) {
+    const c = this, g = c.gear, gas = c.gas, G = P.gears, slide = Math.abs(c.beta) > .13 && c.speed > 4, turn = slide || Math.abs(c.si) > .3 || Math.abs(c.ay) > 2; let n = 0;
+    c.want += (gas - c.want) * Math.min(1, dt * (gas > c.want ? 8 : .4)); c.bite += (c.hold(2) * P.rear * P.rw / (P.fd * P.eff) - c.bite) * Math.min(1, dt * 1.2); c.over = er > 6500 ? c.over + dt : 0; c.foot += (gas - c.foot) * Math.min(1, dt * 8); if (c.shift) return; // want: чего хочет водитель, помнит недавний газ; foot: догоняет педаль, пока она идёт, решать рано; bite: сколько берут колёса
+    if (g < 4 && c.u > 0) { const r = road * G[g + 1] / G[g]; if (c.over > .06 && (road > 5500 || c.over > .4 && r > 2200) || !turn && gas > .1 && Math.abs(gas - c.foot) < .05 && c.since > 1 && r > (g ? 3000 : 2700) && torque(r) * G[g + 1] >= 1.1 * Math.max(.75, c.want) * Math.min(torque(road) * G[g], c.bite)) n = 1; }
+    if (!n && g) {
+      const r = road * G[g - 1] / G[g]; if (slide) n = gas > .5 && Math.max(er, road) < 2700 && /* после ручника колёса стоят, но машина летит */ c.since > .6 || c.u < 0 ? -1 : 0; else if (road < 1500) n = c.since > .3 ? -1 : 0;
+      else if (c.brk > .3) n = c.since > .3 && r < (g > 1 ? 3700 : 3000) ? -1 : 0; else if (gas < .1) n = c.since > .8 && r < (g > 1 ? 3000 : 2500) ? -1 : 0;
+      else if (!turn && gas > .5 && c.since > .9 && r < 4900 && torque(road) * G[g] < .85 * Math.max(.75, c.want) * Math.min(torque(r) * G[g - 1], c.bite)) n = -1;
+    }
+    if (n) { c.gear += n; c.shift = P.sh; c.since = 0; }
+  }
+  // Ручная: n +1 или −1; −2 это задний ход, −1 нейтраль, дальше передачи с нуля. false: коробка не пустила
+  change(n) {
+    const c = this, g = c.gear, to = g + n, k = to < 0 ? 0 : P.gears[to] * P.fd; if (!c.manual || c.wrecked || to < -2 || to > 4 || to === -2 && c.u > 1.5 || to >= 0 && (g < 0 && c.u < -6 || Math.abs(c.u) / P.rw * k * 60 / TAU > 7600)) return false;
+    if (n < 0 && g > 0 && c.clutch > .5) { const J = P.Ie * k * k; c.w *= 1 - (1 - P.gears[g] / P.gears[to]) * J / (P.Iw + J) * (1 - .75 * c.assist) * (1 - c.gas); } // без перегазовки мотор дёргает задние колёса назад; помощь почти всё сглаживает
+    c.gear = to; c.shift = P.shm; c.since = 0; return true;
+  }
+  setManual(on) { const c = this; if (c.manual === !!on) return; c.manual = !!on; if (on) { if (c.rev) c.gear = -2; } else { c.gear = Math.max(0, c.gear); c.rev = false; c.since = 0; } }
   /* Движение в плане за H секунд: шины, снег и склон под колёсами, помощь */
   plan(H, T0, Fb, hand, stop) {
     const c = this, N = c.N, m = c.mu, g = c.gy, F = c.F, R = c.R, A = c.assist, rw = P.rw, spd = c.speed, cs = Math.cos(c.st), sn = Math.sin(c.st), Df = c.hold(0), Dr = c.hold(2) * P.rear;

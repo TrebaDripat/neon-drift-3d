@@ -126,8 +126,8 @@ function pose(st) {
   const wm = mat.mul(column, rotZ(-st.wheel)), out = { wheel: wm, hands: [], sleeves: [], blades: [], charm: null };
   for (const s of [1, -1]) {
     const p = G.grip, n = [s * Math.cos(p), Math.sin(p), 0], t = [-s * Math.sin(p), Math.cos(p), 0]; let m = mat.mul(wm, mat.basis(n, t, [0, 0, 1], v3.mul(n, G.rim)));
-    if (s > 0 && st.hand > .001) { // правая рука уходит на ручник по дуге
-      const e = smooth(0, 1, st.hand), T = mat.basis([.80, .52, .30], [0, .5, -.866], [-.60, .693, .40], [.352, -.475 + .035 * st.pull, -.235 + .02 * st.pull]); m = m.map((v, i) => v + (T[i] - v) * e); m[13] += Math.sin(e * Math.PI) * .05; for (const c of [0, 4, 8]) { const l = Math.hypot(m[c], m[c + 1], m[c + 2]) || 1; m[c] /= l; m[c + 1] /= l; m[c + 2] /= l; }
+    const go = Math.max(st.hand, st.stick || 0); if (s > 0 && go > .001) { // правая рука уходит на ручник или рычаг коробки по дуге
+      const e = smooth(0, 1, go), T = mat.basis([.80, .52, .30], [0, .5, -.866], [-.60, .693, .40], st.hand > (st.stick || 0) ? [.352, -.475 + .035 * st.pull, -.235 + .02 * st.pull] : [.345, -.385, -.320]); m = m.map((v, i) => v + (T[i] - v) * e); m[13] += Math.sin(e * Math.PI) * .05; for (const c of [0, 4, 8]) { const l = Math.hypot(m[c], m[c + 1], m[c + 2]) || 1; m[c] /= l; m[c + 1] /= l; m[c + 2] /= l; }
     }
     const w = G.wrist, W = [0, 1, 2].map(i => m[i] * w[0] + m[4 + i] * w[1] + m[8 + i] * w[2] + m[12 + i]), E = s < 0 ? [-.285, -.52, -.13] : [.300, -.53, -.13], d = v3.sub(E, W), l = v3.len(d), Z = v3.mul(d, 1 / l), X = v3.norm(v3.cross([0, 1, 0], Z)), Y = v3.cross(Z, X); out.hands.push(m); out.sleeves.push({ m: mat.basis(X, Y, v3.mul(Z, l / G.sleeve), W), n: [...X, ...Y, ...v3.mul(Z, G.sleeve / l)] });
   }

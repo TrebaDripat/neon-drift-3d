@@ -14,6 +14,7 @@ class Input {
     const end = e => { if (!drag || drag.id !== e.pointerId) return; if (drag.used) on.release(); else on.lookEnd(); drag = null; }; view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end); view.addEventListener('pointerleave', () => { if (!drag) on.hover(9, 9); });
     view.addEventListener('wheel', e => { if (on.wheel(-Math.sign(e.deltaY), ...at(e))) e.preventDefault(); }, { passive: false });
     document.querySelectorAll('#touch [data-key]').forEach(b => b.onclick = () => { b.blur(); on.key(b.dataset.key); });
+    document.querySelectorAll('#touch .box [data-key]').forEach(b => { b.onclick = null; b.onpointerdown = e => { e.preventDefault(); on.key(b.dataset.key); }; }); // click от второго пальца, пока первый держит руль, браузер не присылает
     document.querySelectorAll('#touch [data-k]').forEach(b => { const k = b.dataset.k; b.onpointerdown = e => { b.setPointerCapture(e.pointerId); this.touch[k] = this.touch.used = true; b.className = 'on'; e.preventDefault(); }; b.onpointerup = b.onpointercancel = () => { this.touch[k] = false; b.className = ''; }; });
   }
   has(...c) { return c.some(k => this.keys.has(k)); }

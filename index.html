@@ -25,7 +25,7 @@
 
 <div id="toast" role="status"></div>
 
-<div id="touch"><nav><button data-key="KeyR" aria-label="На дорогу или заново">↺</button><button data-key="Escape" aria-label="Пауза">II</button></nav><div><button data-k="left" aria-label="Влево">‹</button><button data-k="right" aria-label="Вправо">›</button></div><div><button data-k="hand">Ручник</button><button data-k="brake">Тормоз</button></div></div>
+<div id="touch"><nav><button data-key="KeyR" aria-label="На дорогу или заново">↺</button><button data-key="Escape" aria-label="Пауза">II</button></nav><div><button data-k="left" aria-label="Влево">‹</button><button data-k="right" aria-label="Вправо">›</button></div><div class="box"><button data-key="KeyQ" aria-label="Передача ниже">−</button><button data-key="KeyE" aria-label="Передача выше">+</button></div><div><button data-k="hand">Ручник</button><button data-k="brake">Тормоз</button></div></div>
 
 <main id="menu">
   <h1>Neon Drift <span>3D</span></h1>
@@ -44,7 +44,7 @@
   </div>
   <footer>
     <div class="tools"><button id="music" type="button">Музыка</button><button id="prefs" type="button">Настройки</button></div>
-    <p class="keys"><kbd>W A S D</kbd> ехать <kbd>Пробел</kbd> ручник <kbd>I</kbd> магнитола ближе <kbd>R</kbd> заново или на дорогу <kbd>L</kbd> фары <kbd>V</kbd> дворники <kbd>H</kbd> сигнал <kbd>Esc</kbd> пауза</p>
+    <p class="keys"><kbd>W A S D</kbd> ехать <kbd>Пробел</kbd> ручник <kbd>G</kbd> ручная коробка <kbd>E Q</kbd> передачи <kbd>I</kbd> магнитола ближе <kbd>R</kbd> заново или на дорогу <kbd>L</kbd> фары <kbd>V</kbd> дворники <kbd>H</kbd> сигнал <kbd>Esc</kbd> пауза</p>
     <p class="keys tap">Газ сам. Стрелки поворачивают, «Ручник» помогает начать занос.</p>
   </footer>
 </main>
@@ -58,6 +58,7 @@
   <dl id="cardStats"></dl>
   <div class="opts" id="opts" hidden>
     <div class="flag"><span id="lAssist">Помощь водителю</span><button id="assist" type="button" aria-labelledby="lAssist"></button></div>
+    <div class="flag"><span id="lBox">Коробка передач</span><button id="box" type="button" aria-labelledby="lBox"></button></div>
     <div class="flag"><span id="lTalk">Штурман</span><button id="talk" type="button" aria-labelledby="lTalk"></button></div>
     <label>Обзор <input id="fov" type="range" min="50" max="78" step="1"><output id="fovOut"></output></label>
     <label>Чёткость <input id="scale" type="range" min="45" max="105" step="5"><output id="scaleOut"></output></label>
@@ -80,6 +81,7 @@
 <script src="js/snow-shaders.js"></script>
 <script src="js/trees.js"></script>
 <script src="js/world.js"></script>
+<script src="js/tracks.js"></script>
 <script src="js/snow.js"></script>
 <script src="js/dust.js"></script>
 <script src="js/facades.js"></script>
@@ -87,6 +89,7 @@
 <script src="js/cabin-shaders.js"></script>
 <script src="js/cabin.js"></script>
 <script src="js/head.js"></script>
+<script src="js/relief.js"></script>
 <script src="js/render.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/radio.js"></script>

@@ -18,7 +18,7 @@ float ign(vec2 p,float f){ p+=5.588238*f; return fract(52.9829189*fract(dot(p,ve
 const DEPTH = `
 uniform sampler2D uDepth; uniform vec2 uTan; uniform vec3 uCX,uCY,uCZ;
 const float NEAR=.35,FAR=1400.;
-float lin(float z){ return NEAR*FAR/(FAR-z*(FAR-NEAR)); }
+float lin(float z){ return z>0.?NEAR*FAR/(FAR-z*(FAR-NEAR)):FAR; } // 0: точка под салоном, мира там нет
 vec3 rayAt(vec2 uv){ vec2 q=(uv*2.-1.)*uTan; return uCX*q.x+uCY*q.y-uCZ; }
 `;
 const SKY = `
@@ -239,7 +239,7 @@ float occ(vec3 P,vec3 N,float z){ // затенение в углах и под 
 void main(){
   float z=texture(uDepth,uv).r; vec3 r=rayAt(uv); if(z>=1.){ o=vec4(sky(normalize(r)),1.); return; }
   float lz=lin(z),L=length(r)*lz,e=exp(-L*uSig); vec4 a=texture(uG0,uv); vec3 N=normalize(texture(uG1,uv).xyz); float k=uAO>.5&&lz<90.?occ(r*lz,N,lz):1.;
-  vec3 c=texture(uG2,uv).rgb+a.rgb*uAmb*(1.-uHemi+uHemi*N.y)*k; o=vec4(c*e+uFogC*(1.-e),mix(1.,k,.75));
+  vec3 am=uAmb*(1.-uHemi+uHemi*N.y); if(uSky[0].w>.5){ float g=max(dot(N,vec3(uSky[3].x,.35,uSky[3].z)),0.); am+=uSky[2].rgb*.075*g*g-uAmb*.18*g; } /* заря светит сбоку: бугры с одной стороны тёплые, с другой синие */ vec3 c=texture(uG2,uv).rgb+a.rgb*am*k; o=vec4(c*e+uFogC*(1.-e),mix(1.,k,.75));
 }`;
 const VS_LIGHT = `#version 300 es
 layout(location=0) in vec4 iP; layout(location=1) in vec4 iC; layout(location=2) in vec4 iD;
@@ -251,7 +251,7 @@ void main(){
   else { float k=R*d/sqrt(d*d-R*R); vec3 f=iP.xyz/d,r=normalize(cross(f,vec3(0.,1.,.001))),u=cross(r,f); gl_Position=uVP*vec4(iP.xyz+(r*q.x+u*q.y)*k*1.02,1.); }
 }`;
 const FS_LIGHT = H + LIB + DEPTH + BRDF + `
-flat in vec4 vP,vC,vD; out vec4 o; uniform sampler2D uG0,uG1; uniform vec2 uRes; uniform float uSig,uScat,uFr,uCast,uBeam,uHSOn; uniform mat4 uVP,uHV; uniform sampler2DShadow uHS;
+flat in vec4 vP,vC,vD; out vec4 o; uniform sampler2D uG0,uG1; uniform vec2 uRes; uniform float uSig,uScat,uFr,uCast,uBeam,uHSOn,uClose; uniform mat4 uVP,uHV; uniform sampler2DShadow uHS;
 const vec2 PD[5]=vec2[](vec2(0.),vec2(-.7,.3),vec2(.3,.75),vec2(.75,-.35),vec2(-.35,-.8));
 float cone(vec3 l){ // l: от источника к точке, нормированный
   if(vD.w<.5)return 1.;
@@ -269,7 +269,7 @@ void main(){
   vec2 uv=gl_FragCoord.xy/uRes; float z=texture(uDepth,uv).r; vec3 r=rayAt(uv); float rl=length(r); vec3 D=r/rl; float L=z>=1.?1000.:lin(z)*rl; vec3 C=vP.xyz; float R=vP.w,j=ign(gl_FragCoord.xy,uFr); vec3 sum=vec3(0);
   float b=dot(D,C),h2=dot(C,C)-b*b;
   if(h2>=R*R||L<b-sqrt(R*R-h2))discard; // луч мимо огня или огонь целиком за стеной
-  if(uScat>0.){
+  if(uScat>0.&&vC.w>-2.5){ // −3: огонь без дымки, задние фонари стоят вплотную к камере зеркала
     float h=sqrt(max(h2,0.)+.05),w=sqrt(R*R-h2),t0=max(.4,b-w),t1=min(L,b+w);
     if(t1>t0){ float a0=atan((t0-b)/h),a1=atan((t1-b)/h),s=0.;
       int m=vD.w>1.5?6:3; float im=1./float(m); for(int i=0;i<m;i++){ float x=(float(i)+j)*im,g=1.; if(vD.w>1.5){ g=3.*x*x; x=1.-x*x*x; } float t=b+h*tan(mix(a0,a1,x)); vec3 l=D*t-C; float dl=length(l); float k=cone(l/max(dl,1e-3))*win(dl/R)*exp(-uSig*t); if(vD.w>1.5&&uHSOn>.5&&k>.001)k*=head(D*t,0.,0.); s+=k*g; }
@@ -277,7 +277,7 @@ void main(){
   }
   if(z<1.){
     vec3 P=D*L,l=C-P; float d2=dot(l,l);
-    if(d2<R*R){ float d=sqrt(d2); l/=d; vec4 a=texture(uG0,uv),n=texture(uG1,uv); float k=cone(-l)*win(d/R)/(d2+(vD.w>1.5?16.:.35)); if(k>0.){ vec3 N=normalize(n.xyz),c=vC.rgb*k*shade(N,-D,l,a.rgb,max(a.a,.16),n.a)*exp(-uSig*L); if(uCast>.5&&vD.w>.5&&vD.w<1.5&&L<75.&&max(c.r,max(c.g,c.b))>.0006)c*=contact(P+N*(.02+L*.0012),l,j); if(vD.w>1.5&&uHSOn>.5&&max(c.r,c.g)>.0004)c*=head(P+N*(.04+L*.0016),j,1.); sum+=c; } }
+    if(d2<R*R){ float d=sqrt(d2); l/=d; vec4 a=texture(uG0,uv),n=texture(uG1,uv); float sh=floor(n.a*.5),gl=0.; n.a-=sh*2.; if(sh>15.5){ sh-=16.; gl=vD.w>1.5?1.:0.; } /* целая часть блеска: тень рельефа от фар и искра */ float k=cone(-l)*win(d/R)*(vD.w>1.5?1.-sh/15.:1.)/(d2+(vD.w>1.5?uClose:.35)); if(k>0.){ vec3 N=normalize(n.xyz); if(gl>.5){ N=normalize(N*.55-D*.95+vec3(fract(z*9173.)-.5,0.,fract(z*5281.)-.5)); a.a=.16; n.a=1.; } vec3 c=vC.rgb*k*shade(N,-D,l,a.rgb,max(a.a,.16),n.a)*exp(-uSig*L); if(uCast>.5&&vD.w>.5&&vD.w<1.5&&L<75.&&max(c.r,max(c.g,c.b))>.0006)c*=contact(P+N*(.02+L*.0012),l,j); if(vD.w>1.5&&uHSOn>.5&&max(c.r,c.g)>.0004)c*=head(P+N*(.04+L*.0016),j,1.); sum+=c; } }
   }
   o=vec4(min(sum,vec3(60.)),0.);
 }`;
@@ -287,7 +287,7 @@ const FS_SSR = H + LIB + DEPTH + SKY + `
 in vec2 uv; out vec4 o; uniform sampler2D uLit,uG0,uG1; uniform mat4 uVP; uniform float uSig,uOn;
 void main(){
   vec4 b4=texture(uLit,uv); vec3 base=b4.rgb*b4.a; o=vec4(base,0.); /* альфа: сила отражения, TAA держит такие места дольше */ float z=texture(uDepth,uv).r; if(z>=1.||uOn<.5)return;
-  vec4 g=texture(uG1,uv); if(g.a<.12)return; float rough=texture(uG0,uv).a; if(rough>.62)return;
+  vec4 g=texture(uG1,uv); g.a=mod(g.a,2.); if(g.a<.12)return; float rough=texture(uG0,uv).a; if(rough>.62)return;
   vec3 r=rayAt(uv); float rl=length(r); vec3 D=r/rl; float L=lin(z)*rl; vec3 P=D*L,N=normalize(g.xyz);
   float j=fract(ign(gl_FragCoord.xy,0.)+uFr*.7548777), j2=fract(ign(gl_FragCoord.yx+31.7,0.)+uFr*.5698403); float a=rough*rough; // выборка GGX
   float ph=6.2831853*j2, ct=sqrt((1.-j*.92)/(1.+(a*a-1.)*j*.92)), st=sqrt(max(0.,1.-ct*ct)); vec3 T=normalize(cross(N,vec3(.01,0,1))),B=cross(N,T); vec3 M=normalize(T*cos(ph)*st+B*sin(ph)*st+N*ct);
@@ -312,7 +312,7 @@ void main(){
   ivec2 p=ivec2(gl_FragCoord.xy),mx=ivec2(uRes)-1; vec4 c0=texelFetch(uCur,p,0); vec3 c=tm(c0.rgb),m1=vec3(0),m2=vec3(0); float zn=1.;
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ ivec2 q=clamp(p+ivec2(x,y),ivec2(0),mx); vec3 s=tm(texelFetch(uCur,q,0).rgb); m1+=s; m2+=s*s; zn=min(zn,texelFetch(uDepth,q,0).r); }
   m1/=9.; vec3 sd=sqrt(max(m2/9.-m1*m1,0.)); vec3 r=rayAt(uv); vec3 P=zn>=1.?r*FAR:r*lin(zn)+uMove; vec4 q=uPrev*vec4(P,1.); vec2 h=q.xy/q.w*.5+.5; float m=uMix<1.?uMix*(1.-.55*sat(c0.a*5.)):1.; if(any(lessThan(h,vec2(0)))||any(greaterThan(h,vec2(1)))||q.w<=0.)m=1.;
-  vec3 hc=clamp(tm(texture(uHist,h).rgb),m1-sd*1.35,m1+sd*1.35); o=vec4(itm(mix(hc,c,m)),1.);
+  vec4 hs=texture(uHist,h); if(hs.a<.99)m=1.; /* там был салон, истории нет */ vec3 hc=clamp(tm(hs.rgb),m1-sd*1.35,m1+sd*1.35); o=vec4(itm(mix(hc,c,m)),1.);
 }`;
 
 /* ── Смаз движения и дождь снаружи ── */
@@ -320,6 +320,12 @@ const FS_BLUR = H + LIB + DEPTH + `
 in vec2 uv; out vec4 o; uniform sampler2D uCur; uniform mat4 uPrev; uniform vec3 uMove; uniform float uShut,uFr;
 void main(){ float z=texture(uDepth,uv).r; vec3 r=rayAt(uv),P=z>=1.?r*FAR:r*lin(z)+uMove; vec4 q=uPrev*vec4(P,1.); vec2 v=(uv-(q.xy/q.w*.5+.5))*uShut; float l=length(v); v*=min(1.,.05/max(l,1e-5)); if(q.w<=0.)v=vec2(0);
   float j=ign(gl_FragCoord.xy,uFr); vec3 c=vec3(0); for(int i=0;i<7;i++)c+=texture(uCur,uv+v*((float(i)+j)/7.-.5)).rgb; o=vec4(c/7.,1.); }`;
+/* ── Что закрыто салоном ── Плитка 1, если салон в ней сплошной; рисуем её, только если сплошные и все соседи на три плитки вокруг */
+const FS_TILE = H + `in vec2 uv; out vec4 o; uniform sampler2D uTex; void main(){ float a=1.; for(int i=0;i<64;i++)a=min(a,texture(uTex,uv+(vec2(i&7,i>>3)-3.5)/vec2(1024.,576.)).a); o=vec4(step(.999,a)); }`;
+const VS_HIDE = `#version 300 es
+precision highp float; uniform sampler2D uTex; uniform vec2 uTan; uniform vec3 uCX,uCY,uCZ;
+void main(){ ivec2 g=ivec2(128,72),i=ivec2(gl_InstanceID%g.x,gl_InstanceID/g.x); vec2 k=2./vec2(g),q=((vec2(i)+.5)*k-1.)*uTan; float a=step(normalize(uCX*q.x+uCY*q.y-uCZ).y,-.10); /* выше горизонта не трогаем: оттуда берут свет отражения и блики фонарей */
+  for(int n=0;n<49;n++)a=min(a,texelFetch(uTex,clamp(i+ivec2(n%7,n/7)-3,ivec2(0),g-1),0).r); gl_Position=a>.5?vec4((vec2(i)+vec2(gl_VertexID&1,gl_VertexID>>1))*k-1.,-1.,1.):vec4(2.,2.,2.,1.); }`;
 const VS_RAIN = `#version 300 es
 precision highp float; uniform mat4 uVP; uniform vec3 uCam,uVel,uCX; uniform float uT; out float vA; out vec2 vQ; out vec4 vCl;
 float h(float n){ return fract(sin(n*12.9898)*43758.5453); }
@@ -350,5 +356,5 @@ const FS_GHOST = H + LIB + `in vec3 vP,vN,vL; in float vA; flat in vec4 vC; flat
 void main(){ float z=texture(uDepth,gl_FragCoord.xy/uRes).r; if(dot(vP,-uCZ)>NEAR*FAR/(FAR-z*(FAR-NEAR)))discard; float f=1.-abs(dot(normalize(vN),normalize(vP))); f*=f; float s=.6+.4*sin(vL.y*90.-uT*9.); o=vec4(vC.rgb*(.03+.85*f)*s*smoothstep(3.,9.,length(vP)),0.); }`;
 
 ND.glsl = { H, LIB, DEPTH };
-ND.shaders = { FULL, VS_STRIP, FS_STRIP, VS_BOX, FS_BOX, VS_PROP, FS_PROP, VS_LEAF, FS_LEAF, FS_BASE, VS_LIGHT, FS_LIGHT, FS_SSR, FS_TAA, FS_BLUR, VS_RAIN, FS_RAIN, FS_DOWN, FS_UP, FS_STREAK, FS_POST, FS_GHOST };
+ND.shaders = { FULL, VS_STRIP, FS_STRIP, VS_BOX, FS_BOX, VS_PROP, FS_PROP, VS_LEAF, FS_LEAF, FS_BASE, VS_LIGHT, FS_LIGHT, FS_SSR, FS_TAA, FS_BLUR, FS_TILE, VS_HIDE, VS_RAIN, FS_RAIN, FS_DOWN, FS_UP, FS_STREAK, FS_POST, FS_GHOST };
 })();

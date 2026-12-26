@@ -67,3 +67,7 @@ test('за бровкой колёса едут по той же земле, ч�
     const e = Math.abs(d) - l.w; if (e < 7.2 || e > 45) continue; const v = Math.abs(l.y + r.ground(l.s, d) - (h[1] + h[2]) / 2); n++; if (v > .3) bad++; top = Math.max(top, v); }
   assert.ok(n > 2000, 'точек ' + n); assert.ok(bad < n * .01, `${bad} из ${n} точек: колёса не на той высоте, что картинка, до ${top.toFixed(1)} м`);
 });
+
+test('там, где по обочине проехали до игрока, вешка лежит, а не стоит в колее', () => {
+  require('./js/tracks.js'); let lying = 0, n = 0; for (const seed of [15840, 15843, 15847, 15851]) { const r = new Stage(seed, { hard: .55, ice: .3 }); for (let c = 0; c < 30; c++) { const k = ND.buildSnow(r, c); for (let i = 0; i < k.nY; i++) { const q = i * 13; if (Math.abs(k.Y[q + 4] - .034) > 1e-4 || Math.abs(k.Y[q + 8] - .26) > 1e-4) continue; n++; if (Math.abs(k.Y[q + 7]) > 1.2) lying++; else assert.ok(!ND.flattened(k.D, k.Y[q] + k.o.x, k.Y[q + 2] + k.o.z), `seed ${seed}, участок ${c}: вешка в колее`); } } } assert.ok(n > 700 && lying > 0 && lying < n * .05, `лежит ${lying} из ${n}`);
+});

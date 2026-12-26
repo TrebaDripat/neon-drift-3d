@@ -28,7 +28,7 @@ function* ground(road, c, o) {
     const x = (ix + .5) * CELL, z = (iz + .5) * CELL; let best = 1e18, bi = 0; for (let i = Math.max(0, i0 - 320); i <= last + 320; i += 2) { const q = (x - road.x[i]) ** 2 + (z - road.z[i]) ** 2; if (q < best) { best = q; bi = i; } } if (bi < i0 || bi >= last || best > FAR * FAR || best < 9) continue;
     const a = corner(ix, iz), b = corner(ix + 1, iz), q = corner(ix, iz + 1), d = corner(ix + 1, iz + 1); if (Math.max(a.e, b.e, q.e, d.e) < 4.6) continue; I.push(a.i, q.i, b.i, b.i, q.i, d.i);
   } }
-  return { G: new Float32Array(V), GI: new Uint32Array(I) };
+  return { G: new Float32Array(V), GI: new Uint32Array(I), box: [x0 - FAR, z0 - FAR - back, x1 + FAR, z1 + FAR + back] };
 }
 
 const WARM = [1, .60, .26], COLD = [.72, .86, 1], AMBER = [1, .52, .17], LOG = [[.128, .088, .056], [.082, .066, .054], [.052, .088, .098], [.118, .096, .046], [.105, .050, .036]];
@@ -36,13 +36,14 @@ function* steps(road, c) {
   const K = kit(road, c), { s0, s1, R, o, L, pick, place, box, raw, glow, rod, sag, light, prop, dark } = K, g = (s, d) => road.ground(s, d), wd = s => road.width(s), zone = s => road.zoneAt(s).type, wood = [.070, .058, .047], snow = [.77, .81, .87];
   const post = (s, d, h, r, col = wood) => rod([s, d, g(s, d) - .3], [s, d, g(s, d) + h], r, col), T = [];
   road.grove(c); yield; let nt = 0; for (const t of road.grove(c)) { if (++nt % 70 === 0) yield; const y = road.at(t.s).y + g(t.s, t.d), k = ND.trees ? ND.trees.VARIANT[t.kind][t.v] : 0; T.push([t.x, y - .12, t.z, t.yaw, t.H / [14, 17, 3.2][t.kind], t.lean, k, (t.v * .31 + t.yaw) % 1]); }
+  const D = ND.marks ? yield* ND.marks(road, c) : null, hit = (s, d) => { if (!D) return false; const p = place(s, d, 0); return ND.flattened(D, p.x + o.x, p.z + o.z); }; // где до нас проехали по обочине, там вешка сбита и лежит
   // Вешки вдоль дороги: по ним читается поворот в темноте и чувствуется скорость
-  for (let s = Math.ceil(s0 / 25) * 25; s < s1; s += 25) if (s > 8) for (const q of [-1, 1]) { const d = q * (wd(s) + .62), y = g(s, d), t = (R() - .5) * .16; rod([s, d, y - .2], [s + t, d + t * .5, y + 1.25], .017, [.26, .075, .018]); const p = place(s + t * .8, d + t * .4, y + 1.05); raw(p, p.h, .052, .11, .052, q > 0 ? [1.5, .55, .10] : [1.2, 1.25, 1.3], 14); }
+  for (let s = Math.ceil(s0 / 25) * 25; s < s1; s += 25) if (s > 8) for (const q of [-1, 1]) { const d = q * (wd(s) + .62), y = g(s, d), t = (R() - .5) * .16; if (hit(s, d)) { const a = s + .7, b = d + q * .5; rod([a, b, g(a, b) + .05], [a + 1.2, b + q * .3, g(a + 1.2, b + q * .3) + .07], .017, [.26, .075, .018]); continue; } rod([s, d, y - .2], [s + t, d + t * .5, y + 1.25], .017, [.26, .075, .018]); const p = place(s + t * .8, d + t * .4, y + 1.05); raw(p, p.h, .052, .11, .052, q > 0 ? [1.5, .55, .10] : [1.2, 1.25, 1.3], 14); }
   // Фонари: в лесу редкие пятна света, в посёлке через каждые 36 м
   const lamp = (s, q, col, I0, h) => { const a = q * (wd(s) + 1.7), b = q * (wd(s) - .1), y = g(s, a); post(s, a, h, .10); rod([s, a, y + h - 1.1], [s, q * (wd(s) + .9), y + h - .12], .030, dark); rod([s, a, y + h - .1], [s, b, y + h + .05], .036, dark); box(s, b, y + h - .02, .62, .11, .26, dark); box(s, b, y + h - .085, .44, .022, .17, col.map(v => v * 26), 2); light(s, b, y + h - .2, col, I0, 34, .0).flare = 1; };
   const hard = road.posts(c); for (const p of hard) if (p.kind === 'lamp') lamp(p.s, Math.sign(p.d), p.cold ? COLD : AMBER, p.I, p.h);
   // Щиты со стрелками на внешней стороне крутых поворотов
-  const signs = road.signs(c); for (const S of signs) { const { s, k, d } = S, q = Math.sign(d), y = g(s, d); S.b = K.B.length / 13; S.y = K.Y.length / 13; box(s, d, y + .95, 1.5, .52, .04, [1.25, 0, 0], 12, Math.sign(k), q * .30); for (const e of [-.55, .55]) rod([s + e * .16, d + e, y - .2], [s + e * .16, d + e, y + .8], .024); }
+  const signs = road.signs(c).filter(S => ![-.55, 0, .55].some(e => hit(S.s, S.d + e))); for (const S of signs) { const { s, k, d } = S, q = Math.sign(d), y = g(s, d); S.b = K.B.length / 13; S.y = K.Y.length / 13; box(s, d, y + .95, 1.5, .52, .04, [1.25, 0, 0], 12, Math.sign(k), q * .30); for (const e of [-.55, .55]) rod([s + e * .16, d + e, y - .2], [s + e * .16, d + e, y + .8], .024); }
 
   yield; const house = ({ s, d, yaw, len, w: W }) => {
     const b = place(s, d, g(s, d)), a = b.h + yaw, c0 = Math.cos(a), n0 = Math.sin(a), at = (x, y, z) => ({ x: b.x + c0 * x - n0 * z, y: b.y + y, z: b.z + n0 * x + c0 * z }), H = lerp(2.6, 3.0, R()), col = pick(LOG), k = R(), sl = W * .7071, lit = R() < .82;
@@ -66,7 +67,7 @@ function* steps(road, c) {
   const arch = (s, col, sign, w = wd(s) + 1.5) => { const y = q => g(s, q * w); for (const q of [-1, 1]) { rod([s, q * w, y(q) - .3], [s, q * w, 4.4], .42, col, 13); rod([s, q * w, 4.3], [s, q * (w - 1.0), 5.35], .42, col, 13); } rod([s, -(w - 1.0), 5.3], [s, w - 1.0, 5.3], .42, col, 13); box(s - .48, 0, 5.3, 4.6, .78, .06, [1, 1, 1], 3, sign); for (const q of [-1, 1]) { rod([s - 2.2, q * (w + .3), y(q) - .3], [s - 2.2, q * (w + .3), 4.6], .05, dark); box(s - 2.2, q * (w + .3), 4.7, .5, .34, .14, [22, 21, 19], 2); light(s - 2.6, q * (w - .2), 4.5, [1, .95, .86], 210, 26); } };
   if (road.finish) { if (s0 <= 26 && s1 > 26) arch(26, [.02, .22, .12], 5); if (s0 <= road.finish && s1 > road.finish) arch(road.finish, [.30, .030, .020], 4); for (const [i, f] of (road.splits || []).entries()) if (f >= s0 && f < s1) for (const q of [-1, 1]) { const d = q * (wd(f) + 1.3), y = g(f, d); post(f, d, 1.5, .03); box(f, d, y + 1.6, .62, .62, .04, i % 2 ? [.75, .56, .02] : [.75, .56, .02], 15, i); } }
   if (road.finish) for (let s = s0 + 6; s < s1; s += 16) { const k = road.num(road.k, s), near = Math.abs(s - 26) < 24 || Math.abs(s - road.finish) < 26; if ((Math.abs(k) > 1 / 60 && R() < .34) || (near && R() < .85)) { const q = near ? (R() < .5 ? 1 : -1) : -Math.sign(k), m = 1 + Math.floor(R() * (near ? 4 : 3)); for (let i = 0, j = 0; i < m && j < 24; j++) { const d = q * (wd(s) + 3.0 + R() * 2.4), u = s + (R() - .5) * 7, pl = place(u, d, 0); if (road.grove(c).some(t => t.kind !== 1 && Math.hypot(t.x - pl.x - o.x, t.z - pl.z - o.z) < .7 + t.H * .12)) continue; i++; prop('stander', u, d, g(u, d) - .05, -q * Math.PI / 2 + (R() - .5) * .7, pick(COATS), R()); } if (R() < .5) { const d = q * (wd(s) + 3.4), p = place(s + 1, d, g(s + 1, d) + 1.25); raw(p, 0, .05, .05, .12, [9, 8, 6.5], 2); glow(p, [1, .92, .78], 7, 8); } } }
-  const Z = road.zoneAt(s0 + 40).type; return K.done({ type: Z, zone: { forest: 0, village: 1, lake: 2, pass: 3 }[Z], signs, T, ...yield* ground(road, c, o) });
+  const Z = road.zoneAt(s0 + 40).type; return K.done({ type: Z, zone: { forest: 0, village: 1, lake: 2, pass: 3 }[Z], signs, T, D, ...yield* ground(road, c, o) });
 }
 const buildSnow = (road, c) => { const g = steps(road, c); for (;;) { const r = g.next(); if (r.done) return r.value; } };
 Object.assign(ND, { AIR, air, buildSnow, snowSteps: steps });
