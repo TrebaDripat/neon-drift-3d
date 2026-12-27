@@ -43,14 +43,14 @@ async function copyText(btn, text) {
 function MpPanel(dlg, room, { getSelf, onConfig, onStart, onClose }) {
   let cfg = { track: 'winter', time: 'evening', contact: true };
   let peerInfo = { car: 'bmw', paint: 'blue', ready: false };
-  let myReady = false, statusNote = 'Комната на два игрока', warnNote = '', manualOffer = '', manualAnswer = '', lastView = '';
+  let myReady = false, statusNote = 'Комната на два игрока', warnNote = '', manualOffer = '', manualAnswer = '', lastView = '', lastJoinCode = '';
 
   const carLabel = (id, paint) => {
     const c = hasCar(id) ? ND.CARS[id] : ND.CARS.bmw, p = ND.PAINTS?.find(q => q.id === paint);
     return `${c.name} · ${c.drive}${p ? ', ' + p.name.toLowerCase() : ''}`;
   };
   const roomUrl = code => {
-    try { const u = new URL(location.href); u.searchParams.set('room', code); return u.toString(); } catch { return '?room=' + code; }
+    try { const u = new URL(location.href); u.searchParams.set('room', code); u.hash = ''; return u.toString(); } catch { return '?room=' + code; }
   };
   const viewKey = () => `${room.connected ? 1 : 0}|${room.role || ''}|${room.code || ''}`;
 
@@ -95,7 +95,7 @@ function MpPanel(dlg, room, { getSelf, onConfig, onStart, onClose }) {
             <h2>Войти по коду</h2>
             <p>Введи код из шести букв и цифр.</p>
             <div class="mp-row">
-              <input id="mpJoinInput" class="mp-in" type="text" maxlength="8" autocomplete="off" spellcheck="false" placeholder="Например K7M4P9" aria-label="Код комнаты" value="${room.role === 'guest' ? safeCode : ''}">
+              <input id="mpJoinInput" class="mp-in" type="text" maxlength="8" autocomplete="off" spellcheck="false" placeholder="Например K7M4P9" aria-label="Код комнаты" value="${esc(room.role === 'guest' && room.code ? room.code : lastJoinCode)}">
               <button type="button" class="mp-btn mp-main" data-mp="join">Войти</button>
             </div>
           </section>
@@ -162,7 +162,7 @@ function MpPanel(dlg, room, { getSelf, onConfig, onStart, onClose }) {
     const act = b.dataset.mp;
     if (act === 'close') return close();
     if (act === 'host') { warnNote = ''; room.host().then(() => { if (dlg.open) render(); }); render(); return; }
-    if (act === 'join') { warnNote = ''; const v = dlg.querySelector('#mpJoinInput')?.value || ''; if (room.join(v)) render(); return; }
+    if (act === 'join') { warnNote = ''; const v = dlg.querySelector('#mpJoinInput')?.value || ''; lastJoinCode = ND.net.normCode(v); if (room.join(v)) render(); return; }
     if (act === 'copy-link') return copyText(b, roomUrl(room.code));
     if (act === 'copy-code') return copyText(b, room.code);
     if (act === 'copy-offer') return copyText(b, manualOffer);
@@ -187,12 +187,15 @@ function MpPanel(dlg, room, { getSelf, onConfig, onStart, onClose }) {
   dlg.addEventListener('close', () => { dlg.returnValue = ''; onClose?.(); });
 
   function open(prefillCode) {
-    render();
-    if (!dlg.open) dlg.showModal();
     if (prefillCode) {
-      const inp = dlg.querySelector('#mpJoinInput');
-      if (inp) { inp.value = ND.net.normCode(prefillCode); room.join(inp.value); render(); }
+      warnNote = '';
+      lastJoinCode = ND.net.normCode(prefillCode);
+      room.join(lastJoinCode);
+      render();
+      if (!dlg.open) dlg.showModal();
     } else {
+      render();
+      if (!dlg.open) dlg.showModal();
       (dlg.querySelector('.mp-main') || dlg.querySelector('[data-mp=close]'))?.focus({ preventScroll: true });
     }
   }

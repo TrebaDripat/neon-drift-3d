@@ -128,6 +128,7 @@ test('комната строго на 2 игроков: третий получ
   await room.onHostSignal({ t: 'join', from: 'guest-2' });
   assert.equal(room.peerId, 'guest-1', 'peerId не перезаписан третьим игроком');
   assert.ok(sent.some(m => m.t === 'full' && m.to === 'guest-2'), 'третьему игроку отправлен отказ full');
+  room.close();
 });
 
 test('bindChannels сразу переводит в connected, если ctrl уже open (гонка ondatachannel в Chrome)', () => {
@@ -378,4 +379,172 @@ test('чужой или битый answer на трекере не блокир�
   assert.equal(room.status, 'waiting');
   assert.equal(errs.length, 1);
   room.close();
+});
+
+test('MQTT 3.1.1 кодек кодирует и декодирует большие SDP-пакеты, мультифреймы и отбрасывает битые кадры', () => {
+  const { connect, sub, pub, decode } = net.mqttCodec;
+  const c = connect('ndClient123');
+  assert.equal(c[0], 0x10);
+  const s = sub('nd3d/r2/K7M4P9');
+  assert.equal(s[0], 0x82);
+
+  // Большой пакет > 2 КБ (многобайтовая длина в MQTT) + склейка с CONNACK и SUBACK в одном фрейме
+  const bigText = JSON.stringify({ t: 'offer', sdp: 'v=0\r\n' + 'a=candidate:1 1 udp 1 1.2.3.4 9 typ host\r\n'.repeat(80) });
+  const p = pub('nd3d/r2/K7M4P9', bigText);
+  const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+  const suback = new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]);
+  const combined = new Uint8Array(connack.length + suback.length + p.length);
+  combined.set(connack, 0); combined.set(suback, connack.length); combined.set(p, connack.length + suback.length);
+  const pkts = decode(combined.buffer);
+  assert.equal(pkts.length, 3);
+  assert.deepEqual(pkts[0], { type: 2, rc: 0 });
+  assert.deepEqual(pkts[1], { type: 9, rc: 0 });
+  assert.equal(pkts[2].type, 3);
+  assert.equal(pkts[2].topic, 'nd3d/r2/K7M4P9');
+  assert.equal(pkts[2].text, bigText);
+
+  // RETAIN=1 отбрасывается, QoS=1 корректно пропускает 2-байтный Packet ID, QoS=3 считается ошибкой
+  const retainPkt = p.slice(); retainPkt[0] = 0x31;
+  assert.equal(decode(retainPkt).length, 0);
+  const qos3Pkt = p.slice(); qos3Pkt[0] = 0x36;
+  assert.equal(decode(qos3Pkt).length, 0);
+  const tBytes = Buffer.from('nd3d/r2/Q1'), msgBytes = Buffer.from('{"t":"join"}');
+  const q1Body = Buffer.concat([Buffer.from([0, tBytes.length]), tBytes, Buffer.from([0, 7]), msgBytes]);
+  const q1 = Buffer.concat([Buffer.from([0x32, q1Body.length]), q1Body]);
+  const q1Dec = decode(new Uint8Array(q1.buffer, q1.byteOffset, q1.byteLength));
+  assert.equal(q1Dec.length, 1); assert.equal(q1Dec[0].text, '{"t":"join"}');
+
+  // Обрезанный / испорченный буфер не бросает исключение
+  assert.deepEqual(decode(p.subarray(0, 10)), []);
+  assert.deepEqual(decode(new Uint8Array([0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0x01])), []);
+});
+
+test('SignalBus: failover, фрагментация MQTT, SUBACK 0x80, синхронный throw, защита очереди и перевзвод warnT', async () => {
+  const sockets = [];
+  let throwFirst = true;
+  class FakeWS {
+    constructor(url, proto) {
+      if (throwFirst) { throwFirst = false; throw new Error('blocked sync'); }
+      this.url = url; this.proto = proto; this.readyState = 0; this.sent = []; sockets.push(this);
+    }
+    send(d) { this.sent.push(d); }
+    close() { this.readyState = 3; }
+  }
+  const got = [], warns = [];
+  const bus = new net.SignalBus('K7M4P9', 'Hself123456789012345', m => got.push(m), w => warns.push(w), {
+    WS: FakeWS, mqtt: ['wss://m0.test/mqtt', 'wss://m1.test/mqtt', 'wss://m2.test/mqtt'], wt: ['wss://wt1.test'], warnMs: 40, retryBaseMs: 60000
+  });
+  // Синхронный throw на первом реле не должен вызывать ранний warn, пока остальные подключаются
+  assert.equal(warns.length, 0);
+  assert.equal(sockets.length, 3); // m1, m2, wt1
+
+  // Пока m1 в connecting, шлём offer и 30 штук ice -> offer НЕ должен вытесниться из очереди
+  bus.sendLocal({ t: 'offer', to: 'G1', offerId: 'O1', sdp: { type: 'offer', sdp: 'v=0' } });
+  for (let i = 0; i < 30; i++) bus.sendLocal({ t: 'ice', to: 'G1', cand: { candidate: 'c' + i } });
+
+  // m2 получает SUBACK 0x80 (отказ подписки) -> реле падает, НЕ считается открытым
+  sockets[1].readyState = 1; sockets[1].onopen();
+  sockets[1].onmessage({ data: new Uint8Array([0x20, 0x02, 0x00, 0x00]).buffer });
+  sockets[1].onmessage({ data: new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x80]).buffer });
+  assert.equal(bus.openCount, 0);
+
+  // m1 открывается -> сбрасывает очередь (включая offer!) и снимает warn
+  sockets[0].readyState = 1; sockets[0].onopen();
+  sockets[0].onmessage({ data: new Uint8Array([0x20, 0x02, 0x00, 0x00]).buffer });
+  sockets[0].onmessage({ data: new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]).buffer });
+  assert.equal(bus.openCount, 1);
+  assert.equal(warns.length, 0);
+  const flushedOffer = sockets[0].sent.slice(2).some(buf => net.mqttCodec.decode(buf).some(p => p.text?.includes('"offer"')));
+  assert.ok(flushedOffer, 'offer не должен вытесняться потоком ice из r.queue');
+
+  // Фрагментированный PUBLISH (разбитый пополам на 2 WS-сообщения) собирается целиком + дедупликация и эхо
+  const fullPkt = net.mqttCodec.pub('nd3d/r2/K7M4P9', JSON.stringify({ t: 'join', from: 'Gpeer1', mid: 'M-FRAG-1' }));
+  const half = Math.floor(fullPkt.length / 2);
+  sockets[0].onmessage({ data: fullPkt.slice(0, half).buffer });
+  assert.equal(got.length, 0);
+  sockets[0].onmessage({ data: fullPkt.slice(half).buffer });
+  sockets[0].onmessage({ data: fullPkt.buffer }); // дубль того же mid
+  assert.equal(got.length, 1);
+  assert.equal(got[0].from, 'Gpeer1');
+
+  // Последнее живое реле (m1) падает, пока wt1 всё ещё в 'connecting' -> warnT перевзводится и срабатывает
+  sockets[0].onclose();
+  assert.equal(bus.openCount, 0);
+  await new Promise(r => setTimeout(r, 70));
+  assert.ok(warns.some(w => /Серверы комнат не отвечают/.test(w)), 'warnT должен перевзводиться при падении последнего живого реле');
+
+  // wt1 открывается -> предупреждение очищается
+  sockets[2].readyState = 1; sockets[2].onopen();
+  assert.equal(bus.openCount, 1);
+  assert.equal(warns[warns.length - 1], '');
+  bus.close();
+  assert.equal(sockets[2].onmessage, null);
+});
+
+test('хост: гонка answer, откат при locked=true, отклонение пустого offerId, очистка iceQ и снятие warn в onOpen', async () => {
+  let setCalls = 0, resolveSrd;
+  const room = new net.NetRoom();
+  room.role = 'host'; room.code = 'RACE99'; room.status = 'waiting'; room.offerId = 'O-RACE';
+  room.lastOffer = { type: 'offer', sdp: 'v=0' };
+  room.bus = { sendLocal() {}, publishOffer() {}, clearOffer() {}, close() {} };
+  room.pc = {
+    signalingState: 'have-local-offer',
+    setRemoteDescription() { setCalls++; return new Promise(r => { resolveSrd = () => { this.signalingState = 'stable'; r(); }; }); }
+  };
+  // Пустой offerId отклоняется, если у комнаты задан this.offerId
+  await room.onHostSignal({ t: 'answer', from: 'G1', offerId: '', sdp: { type: 'answer', sdp: 'v=0' } });
+  assert.equal(setCalls, 0);
+
+  const p1 = room.onHostSignal({ t: 'answer', from: 'G1', offerId: 'O-RACE', sdp: { type: 'answer', sdp: 'v=0' } });
+  const p2 = room.onHostSignal({ t: 'answer', from: 'G1', offerId: 'O-RACE', sdp: { type: 'answer', sdp: 'v=0' } });
+  resolveSrd();
+  await Promise.all([p1, p2]);
+  assert.equal(setCalls, 1, 'повторный answer во время await setRemoteDescription должен игнорироваться');
+  room.close();
+
+  // Откат setRemoteDescription при prevLocked=true полностью разблокирует комнату и чистит iceQ
+  let repub = 0;
+  const room2 = new net.NetRoom();
+  room2.role = 'host'; room2.code = 'ROLL11'; room2.status = 'waiting'; room2.offerId = 'O-R';
+  room2.lastOffer = { type: 'offer', sdp: 'v=0' };
+  room2.bus = { sendLocal() {}, publishOffer() { repub++; }, clearOffer() {}, close() {} };
+  room2.pc = { signalingState: 'have-local-offer', async setRemoteDescription() { throw new Error('bad'); } };
+  await room2.onHostSignal({ t: 'join', from: 'G-BAD' });
+  await room2.onHostSignal({ t: 'ice', from: 'G-BAD', cand: { candidate: 'candidate:1' } });
+  assert.equal(room2.locked, true);
+  assert.equal(room2.iceQ.length, 1);
+  await room2.onHostSignal({ t: 'answer', from: 'G-BAD', offerId: 'O-R', sdp: { type: 'answer', sdp: 'v=0' } });
+  assert.equal(room2.locked, false, 'битый answer после join должен снимать блокировку комнаты');
+  assert.equal(room2.peerId, null);
+  assert.equal(room2.iceQ.length, 0, 'iceQ должен очищаться при откате');
+  assert.equal(room2.status, 'waiting');
+  assert.ok(repub >= 1);
+  room2.close();
+
+  // onOpen() сбрасывает баннер предупреждения (например, при локальном подключении по BroadcastChannel)
+  const warns = [];
+  const room3 = new net.NetRoom({ warn: w => warns.push(w) });
+  room3.role = 'guest'; room3.status = 'connecting';
+  room3.bindChannels({ readyState: 'open', send() {}, close() {} }, { readyState: 'open', send() {}, close() {} });
+  assert.equal(warns[warns.length - 1], '');
+  room3.close();
+});
+
+test('MpPanel сохраняет код комнаты и сбрасывает старый warn при входе по ссылке', () => {
+  require('./js/mp-ui.js');
+  const fakeInput = { value: '' };
+  const dlg = {
+    open: false, innerHTML: '',
+    addEventListener() {},
+    querySelector(sel) { return sel === '#mpJoinInput' ? fakeInput : null; },
+    showModal() { this.open = true; }, close() { this.open = false; }
+  };
+  const room = { status: 'idle', connected: false, role: null, code: '', join(c) { this.role = 'guest'; this.code = c; return true; }, disconnect() {} };
+  const panel = ND.MpPanel(dlg, room, { getSelf: () => ({ car: 'bmw', paint: 'blue' }) });
+  panel.setWarn('Старая ошибка');
+  panel.open('k7m4p9');
+  assert.ok(!dlg.innerHTML.includes('Старая ошибка'), 'open(code) должен сбрасывать старое предупреждение');
+  room.role = null; room.code = '';
+  panel.sync();
+  assert.match(dlg.innerHTML, /value="K7M4P9"/, 'код из ссылки должен оставаться в поле ввода для повторной попытки');
 });
