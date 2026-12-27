@@ -57,8 +57,18 @@ class Relief {
   // Новые следы: их прямоугольник рисуется заново целиком. Если класть их поверх готового, поздняя колея засыпала бы раннюю борозду
   mark(T) {
     if (!T || T.total === this.done && T.age === this.age) return; const gl = this.gl; if (T.age !== this.age) { this.age = T.age; this.done = T.from || 0; } const N = T.N, a = Math.max(this.done, T.total - N), n = T.total - a; this.done = T.total; if (!n) return; const i = a % N, m = Math.min(n, N - i), parts = m < n ? [[i, m], [0, n - m]] : [[i, m]], D = T.data;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.ringB); let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [p, q] of parts) { gl.bufferSubData(gl.ARRAY_BUFFER, p * 64, D, p * 16, q * 16); for (let k = p * 16; k < (p + q) * 16; k += 16) for (let j = 0; j < 8; j += 2) { const x = D[k + j], z = D[k + j + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z; } }
-    for (const l of this.levels) if (l.at) { const [X, Z] = l.at, c = l.cell; this.paint(l, Math.max(X, Math.floor(x0 / c)), Math.max(Z, Math.floor(z0 / c)), Math.min(X + l.N, Math.ceil(x1 / c)), Math.min(Z + l.N, Math.ceil(z1 / c)), T); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.ringB); const boxes = [];
+    for (const [p, q] of parts) {
+      gl.bufferSubData(gl.ARRAY_BUFFER, p * 64, D, p * 16, q * 16);
+      for (let k = p * 16; k < (p + q) * 16; k += 16) {
+        let sx0 = 1e9, sz0 = 1e9, sx1 = -1e9, sz1 = -1e9;
+        for (let j = 0; j < 8; j += 2) { const x = D[k + j], z = D[k + j + 1]; if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (z < sz0) sz0 = z; if (z > sz1) sz1 = z; }
+        let b = boxes.find(q => sx0 <= q[2] + 8 && sx1 >= q[0] - 8 && sz0 <= q[3] + 8 && sz1 >= q[1] - 8);
+        if (!b && boxes.length < 2) boxes.push(b = [sx0, sz0, sx1, sz1]);
+        else { b ||= boxes[0]; if (sx0 < b[0]) b[0] = sx0; if (sz0 < b[1]) b[1] = sz0; if (sx1 > b[2]) b[2] = sx1; if (sz1 > b[3]) b[3] = sz1; }
+      }
+    }
+    for (const l of this.levels) if (l.at) { const [X, Z] = l.at, c = l.cell; for (const [x0, z0, x1, z1] of boxes) this.paint(l, Math.max(X, Math.floor(x0 / c)), Math.max(Z, Math.floor(z0 / c)), Math.min(X + l.N, Math.ceil(x1 / c)), Math.min(Z + l.N, Math.ceil(z1 / c)), T); }
   }
   // Лоскуты сетки: ближе мельче. Край каждого уровня плавно переходит в соседний, щелей нет
   choose() {

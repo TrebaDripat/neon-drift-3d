@@ -23,9 +23,10 @@ const PX = 1, PZ = 2, TX = 3, TZ = 4, LX = 5, LZ = 6, RX = 7, RZ = 8, DEP = 9, S
 const left = (ax, az, bx, bz, cx, cz) => (bz - az) * (cx - bx) - (bx - ax) * (cz - bz) > 1e-5, flat = (ax, az, bx, bz, cx, cz, dx, dz) => left(ax, az, bx, bz, dx, dz) && left(bx, bz, dx, dz, cx, cz) && left(dx, dz, cx, cz, ax, az) && left(cx, cz, ax, az, bx, bz);
 const LONG = .5, SHORT = .12, BEND = .05, TURN = .342, LEAP = 2.6, EPS = .012, NONE = [Infinity, Infinity, -Infinity, -Infinity];
 class Tracks {
-  constructor(N = 24576) { this.N = N = Math.max(1, Math.ceil(N / GROUP)) * GROUP; this.group = GROUP; this.data = new Float32Array(N * 16); this.box = new Float32Array(N / GROUP * 4); this.old = new Float32Array(4); this.now = new Float32Array(4); this.s = new Float64Array(6 * K); this.age = -1; this.clear(); }
+  constructor(N = 24576) { this.N = N = Math.max(1, Math.ceil(N / GROUP)) * GROUP; this.group = GROUP; this.data = new Float32Array(N * 16); this.box = new Float32Array(N / GROUP * 4); this.old = new Float32Array(4); this.now = new Float32Array(4); this.s = new Float64Array(10 * K); this.g = {}; this.peerLi = 0; this.age = -1; this.clear(); }
   clear() { this.total = 0; this.age++; this.data.fill(0); for (let i = 0; i < this.box.length; i++) this.box[i] = NONE[i & 3]; this.old.set(NONE); this.now.set(NONE); this.lift(); }
-  lift() { this.s.fill(0); }
+  lift() { this.s.fill(0); this.peerLi = 0; }
+  liftPeer() { this.s.fill(0, 6 * K); this.peerLi = 0; }
   // Живые отпечатки от старых к новым: f(первая ячейка, сколько, группа). В начатой группе новые лежат перед ещё не стёртыми старыми, поэтому она выходит дважды
   live(f) {
     const N = this.N, t = this.total, c = t % N, g = c >> 8, G = N / GROUP, m = c & 255; if (t < N) { for (let i = 0; i <= g; i++) { const n = i < g ? GROUP : m; if (n) f(i * GROUP, n, i); } return; }
@@ -42,22 +43,42 @@ class Tracks {
   point(k, link, x, z, tx, tz, lx, lz, rx, rz, dep, sl, kind, skew) {
     const S = this.s; if (link) { // на тугой дуге внутренний край не пятится: полоса поворачивает веером, а не бантиком
       const ax = S[k + LX], az = S[k + LZ], cx = S[k + RX], cz = S[k + RZ], hx = S[k + TX], hz = S[k + TZ], w = Math.sqrt((rx - lx) * (rx - lx) + (rz - lz) * (rz - lz)), q = 1 / Math.sqrt((hx + tx) * (hx + tx) + (hz + tz) * (hz + tz)), bx = (hx + tx) * q, bz = (hz + tz) * q, a = EPS - (lx - ax) * bx - (lz - az) * bz, b = EPS - (rx - cx) * bx - (rz - cz) * bz; if (a > 0) { lx += bx * a; lz += bz * a; } if (b > 0) { rx += bx * b; rz += bz * b; }
-      let ok = flat(ax, az, cx, cz, lx, lz, rx, rz); if (!ok && k < 4 * K) { if (hx * tz > hz * tx) { rx = cx + hx * EPS; rz = cz + hz * EPS; lx = rx + tz * w; lz = rz - tx * w; } else { lx = ax + hx * EPS; lz = az + hz * EPS; rx = lx - tz * w; rz = lz + tx * w; } ok = flat(ax, az, cx, cz, lx, lz, rx, rz); } // колесо повернуло почти на месте: внутренний край стоит. Кромка кузова просто начнёт полосу заново
+      let ok = flat(ax, az, cx, cz, lx, lz, rx, rz); if (!ok && (k < 4 * K || k >= 6 * K)) { if (hx * tz > hz * tx) { rx = cx + hx * EPS; rz = cz + hz * EPS; lx = rx + tz * w; lz = rz - tx * w; } else { lx = ax + hx * EPS; lz = az + hz * EPS; rx = lx - tz * w; rz = lz + tx * w; } ok = flat(ax, az, cx, cz, lx, lz, rx, rz); } // колесо повернуло почти на месте: внутренний край стоит. Кромка кузова просто начнёт полосу заново
       if (ok) { const dx = x - S[k + PX], dz = z - S[k + PZ], v = S[k + V], e = v + Math.sqrt(dx * dx + dz * dz); this.push(ax, az, cx, cz, lx, lz, rx, rz, S[k + DEP], dep, v, e, S[k + SL], sl, kind, skew); S[k + V] = e >= WRAP ? e - WRAP : e; }
     }
     const w = 1 / Math.sqrt((rx - lx) * (rx - lx) + (rz - lz) * (rz - lz)); S[k] = 1; S[k + PX] = x; S[k + PZ] = z; S[k + TX] = (rz - lz) * w; S[k + TZ] = (lx - rx) * w; S[k + LX] = lx; S[k + LZ] = lz; S[k + RX] = rx; S[k + RZ] = rz; S[k + DEP] = dep; S[k + SL] = sl; S[k + PIT] = dep;
   }
   // После каждого шага машины
   step(dt, car) {
-    if (!car.wheels || car.road.kind !== 'snow') return; const S = this.s, sh = Math.sin(car.h), ch = Math.cos(car.h), cs = Math.cos(car.st), sn = Math.sin(car.st); this.body(car, sh, ch);
+    if (!car.wheels || car.road.kind !== 'snow') return; const S = this.s, CX = car.X || X, CY = car.Y || Y, CN0 = car.N0 || N0, sh = Math.sin(car.h), ch = Math.cos(car.h), cs = Math.cos(car.st), sn = Math.sin(car.st); this.body(car, sh, ch);
     for (let i = 0; i < 4; i++) {
-      const k = i * K, w = car.wheels[i], load = w.load / N0[i]; S[k + T] += dt; if (!(load > 0)) { if (S[k]) this.leave(k, w.x - S[k + PX], w.z - S[k + PZ]); S[k] = 0; continue; }
-      const u = car.u - car.r * Y[i], v = car.v + car.r * X[i], v2 = Math.sqrt(u * u + v * v), spin = Math.abs(w.spin), D = S[k + DIG] += (smooth(.08, .7, spin) - S[k + DIG]) * Math.min(1, dt * (1.5 + v2 * 2.5)); // на месте яма роется около секунды
-      if (v2 < .35 && i > 1 && spin > .15 && S[k + T] > .125) this.pit(k, w, tread(w.loose, D, load), sh, ch, D); if (v2 < .15) continue;
+      const k = i * K, w = car.wheels[i], load = w.load / CN0[i]; S[k + T] += dt; if (!(load > 0)) { if (S[k]) this.leave(k, w.x - S[k + PX], w.z - S[k + PZ]); S[k] = 0; continue; }
+      const u = car.u - car.r * CY[i], v = car.v + car.r * CX[i], v2 = Math.sqrt(u * u + v * v), spin = Math.abs(w.spin), D = S[k + DIG] += (smooth(.08, .7, spin) - S[k + DIG]) * Math.min(1, dt * (1.5 + v2 * 2.5)); // на месте яма роется около секунды
+      if (v2 < .35 && (i > 1 || (car.split || 0) > 0) && spin > .15 && S[k + T] > .125) this.pit(k, w, tread(w.loose, D, load), sh, ch, D); if (v2 < .15) continue;
       const a = i < 2 ? u * cs + v * sn : u, q = (i < 2 ? v * cs - u * sn : v) / v2, m = side(q), tx = (u * sh + v * ch) / v2, tz = (v * sh - u * ch) / v2, x = w.x, z = w.z, was = S[k + SG], fresh = !S[k], g = was && Math.min(Math.abs(q), Math.abs(a) / v2) < .06 ? was : q * a < 0 ? -1 : 1; // куда сгребает: задним ходом первой идёт корма, и сторона обратная. У катящегося прямо или ровно боком сторона прежняя
       const dx = x - S[k + PX], dz = z - S[k + PZ], l2 = dx * dx + dz * dz, link = S[k] && l2 < LEAP && S[k + TX] * tx + S[k + TZ] * tz > TURN, flip = link && g !== was, sl = (flip ? was : g) * (1 - (1 - m) * (1 - D)), dep = tread(w.loose, Math.max(D, m * .6), load), W = HW * Math.abs(a) / v2 + HL * Math.abs(q) + PAD;
       if (link) { if (l2 < SHORT * SHORT) continue; const l = Math.sqrt(l2), t = Math.abs(S[k + TX] * tz - S[k + TZ] * tx); if (!flip && l < LONG && l * t < BEND && Math.abs(dep - S[k + DEP]) < (dep > .03 ? .012 : .004) && Math.abs(sl - S[k + SL]) < .22) continue; }
       this.point(k, link, x, z, tx, tz, x + tz * W, z - tx * W, x - tz * W, z + tx * W, dep, sl, 0, (flip ? was : g) * m); S[k + SG] = g; if (fresh) S[k + DEP] = 0; // перед сменой стороны точка со старой: иначе занос прошёл бы через ноль на длинном отрезке
+    }
+  }
+  stepPeer(dt, peer, road, ref) { // следы машины напарника в мультиплеере
+    if (!peer || !peer.live || peer.air || road.kind !== 'snow' || !Number.isFinite(peer.x) || !Number.isFinite(peer.z)) return this.liftPeer();
+    if (ref && Math.hypot(peer.x - ref.x, peer.z - ref.z) > 120) return this.liftPeer();
+    const S = this.s, sp = (typeof peer.car === 'string' && ND.CARS && Object.hasOwn(ND.CARS, peer.car) ? ND.CARS[peer.car].p : null) || P, lf = sp.lf || P.lf, lr = sp.lr || P.lr, tw = sp.tw || P.tw;
+    const CX = [lf, lf, -lr, -lr], CY = [-tw, tw, -tw, tw], sh = Math.sin(peer.h), ch = Math.cos(peer.h), v2 = Math.hypot(peer.u, peer.v);
+    if (v2 < .4) return;
+    const loc = road.locate(peer.x, peer.z, this.peerLi); this.peerLi = loc.i;
+    const rx = Math.cos(loc.h), rz = Math.sin(loc.h), lk = loc.k || 0;
+    const tx = (peer.u * sh + peer.v * ch) / v2, tz = (peer.v * sh - peer.u * ch) / v2, q = peer.v / v2, m = side(q), g = q * peer.u < 0 ? -1 : 1, sk = peer.skid || 0;
+    for (let i = 0; i < 4; i++) {
+      const k = (6 + i) * K, ox = sh * CX[i] + ch * CY[i], oz = -ch * CX[i] + sh * CY[i], x = peer.x + ox, z = peer.z + oz;
+      const dx = x - S[k + PX], dz = z - S[k + PZ], l2 = dx * dx + dz * dz, link = S[k] && l2 < LEAP * 2 && S[k + TX] * tx + S[k + TZ] * tz > TURN;
+      if (link && l2 < SHORT * SHORT * 2) continue;
+      const e = (peer.x - loc.x + ox) * rz - (peer.z - loc.z + oz) * rx, wd = loc.d + ox * rx + oz * rz - lk * e * e / 2, ws = Math.max(0, loc.s + e / Math.max(.3, 1 - lk * wd));
+      const loose = road.grip(ws, wd, this.g).loose, dep = tread(loose, Math.max(sk, m * .6), 1), sl = g * m;
+      if (link) { const l = Math.sqrt(l2), t = Math.abs(S[k + TX] * tz - S[k + TZ] * tx); if (l < LONG && l * t < BEND && Math.abs(dep - S[k + DEP]) < (dep > .03 ? .012 : .004) && Math.abs(sl - S[k + SL]) < .22) continue; }
+      const W = HW + HL * Math.abs(q) + PAD;
+      this.point(k, link, x, z, tx, tz, x + tz * W, z - tx * W, x - tz * W, z + tx * W, dep, sl, 0, sl);
     }
   }
   leave(k, dx, dz) { // колесо оторвалось: дотянуть след до места отрыва и свести на нет. Так же, с нуля, он начинается после приземления
@@ -70,15 +91,15 @@ class Tracks {
   }
   /* Кузов зарылся в вал: полосу оставляют кромка, идущая первой (нос или корма), и борт, если машина летит боком. Полоса шириной с зарытую часть кромки: над чистой дорогой днище ничего не режет */
   body(car, sh, ch) {
-    const S = this.s, l = car.loc, R = car.road, E = 4 * K, B = 5 * K, room = R.width(l.s) - Math.abs(l.d), v2 = car.speed; if (room > 2.3) { S[E] = S[B] = 0; return; } if (v2 < .3) return;
-    car.aim(); if (P.hx * Math.abs(ch * car.rx + sh * car.rz) + P.hz * Math.abs(sh * car.rx - ch * car.rz) < room) { S[E] = S[B] = 0; return; }
+    const S = this.s, Q = car.P || P, l = car.loc, R = car.road, E = 4 * K, B = 5 * K, room = R.width(l.s) - Math.abs(l.d), v2 = car.speed; if (room > 2.3) { S[E] = S[B] = 0; return; } if (v2 < .3) return;
+    car.aim(); if (Q.hx * Math.abs(ch * car.rx + sh * car.rz) + Q.hz * Math.abs(sh * car.rx - ch * car.rz) < room) { S[E] = S[B] = 0; return; }
     if (Math.abs(car.u) > .25 * v2) { const g = car.u < 0 ? -1 : 1; this.edge(E, car, true, g, sh * g, -ch * g, LONG * .8); } else S[E] = 0;
     const g = car.v < 0 ? -1 : 1, q = Math.abs(car.v) / v2; if (q > .08) this.edge(B, car, false, g, ch * g, sh * g, clamp(.07 / q, .08, LONG * .8)); else S[B] = 0; // борт заметает косо: точки чаще, чтобы полоса легла раньше заднего колеса
   }
   edge(k, car, end, g, tx, tz, step) {
-    const S = this.s, x = car.x + tx * (end ? P.hz : P.hx), z = car.z + tz * (end ? P.hz : P.hx), dx = x - S[k + PX], dz = z - S[k + PZ], l2 = dx * dx + dz * dz; if (l2 < step * step) return; const R = car.road, half = end ? P.hx : P.hz, v2 = car.speed;
+    const S = this.s, Q = car.P || P, x = car.x + tx * (end ? Q.hz : Q.hx), z = car.z + tz * (end ? Q.hz : Q.hx), dx = x - S[k + PX], dz = z - S[k + PZ], l2 = dx * dx + dz * dz; if (l2 < step * step) return; const R = car.road, half = end ? Q.hx : Q.hz, v2 = car.speed;
     for (let i = 0; i < 5; i++) { // t от левого конца кромки к правому, если смотреть по ходу
-      const t = (i / 2 - 1) * half, a = end ? g * P.hz : -g * t, b = end ? g * t : g * P.hx; D5[i] = -1; if ((end ? car.u - car.r * b : car.v + car.r * a) * g < .06 * v2) continue; const o = car.spot(a, b), s = o.s, d = o.d; if (Math.abs(d) >= R.width(s)) D5[i] = R.at(s).y + R.ground(s, d) - car.y - car.p * a - car.q * b - CLEAR;
+      const t = (i / 2 - 1) * half, a = end ? g * Q.hz : -g * t, b = end ? g * t : g * Q.hx; D5[i] = -1; if ((end ? car.u - car.r * b : car.v + car.r * a) * g < .06 * v2) continue; const o = car.spot(a, b), s = o.s, d = o.d; if (Math.abs(d) >= R.width(s)) D5[i] = R.at(s).y + R.ground(s, d) - car.y - car.p * a - car.q * b - CLEAR;
     }
     const near = l2 < LEAP; if (!cut()) { if (S[k] && near && !car.air) this.point(k, true, x, z, tx, tz, S[k + LX] + dx, S[k + LZ] + dz, S[k + RX] + dx, S[k + RZ] + dz, 0, S[k + SL], 1, 0); S[k] = 0; S[k + PX] = x; S[k + PZ] = z; return; } // полоса сходит на нет, а не обрывается стенкой
     const a = E3[0] * half - PAD, b = E3[1] * half + PAD, lx = x - tz * a, lz = z + tx * a, rx = x - tz * b, rz = z + tx * b, q = car.v * g / v2, sl = end ? Math.sign(q) * side(q) : car.u < 0 ? -.8 * g : .8 * g; if (!S[k] && near) this.point(k, false, x - dx, z - dz, tx, tz, lx - dx, lz - dz, rx - dx, rz - dz, 0, sl, 1, 0);

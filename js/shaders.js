@@ -191,15 +191,224 @@ void main(){
 /* ── Машины и люди ── */
 const VS_PROP = `#version 300 es
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in float aM; layout(location=3) in float aA; layout(location=4) in vec4 aV; layout(location=5) in vec4 iP; layout(location=6) in vec4 iC;
-uniform mat4 uVP; uniform vec3 uLo,uSz; out vec3 vP,vN,vL; out float vA; flat out vec4 vC; flat out int vM;
-void main(){ vL=uLo+uSz*aP; float c=cos(iP.w),s=sin(iP.w); vP=vec3(c*vL.x-s*vL.z,vL.y,s*vL.x+c*vL.z)+iP.xyz; vN=vec3(c*aN.x-s*aN.z,aN.y,s*aN.x+c*aN.z); vC=iC; vA=aA*(.35+.65*aV.x+.3*aV.y); vM=int(aM+.5); gl_Position=uVP*vec4(vP,1.); }`;
+uniform mat4 uVP; uniform vec3 uLo,uSz; out vec3 vP,vN,vL,vLV; out float vA; flat out vec4 vC; flat out int vM;
+uniform vec4 uMotion; // z осей, вращение колёс, наклон кузова
+mat2 turn(float a){ float c=cos(a),s=sin(a); return mat2(c,s,-s,c); }
+void main(){
+  vL=uLo+uSz*aP; vM=int(aM+.5);
+  vec3 p=vL,n=aN;
+  if(uMotion.y>0.){
+    if(vM==2||vM==3||vM==16||vM==20){
+      vec2 center=vec2(.31,p.z<0.?uMotion.x:uMotion.y);
+      mat2 spin=turn(uMotion.z); p.yz=center+spin*(p.yz-center); n.yz=spin*n.yz;
+    }
+    mat2 pitch=turn(uMotion.w); p.yz=pitch*p.yz; n.yz=pitch*n.yz;
+  }
+  mat2 yaw=turn(iP.w); p.xz=yaw*p.xz; n.xz=yaw*n.xz;
+  vP=p+iP.xyz; vN=n; vC=iC; vA=clamp(aA*(.35+.65*aV.x+.3*aV.y),0.,1.);
+  vec3 lv=-vP; lv.xz=turn(-iP.w)*lv.xz; vLV=lv;
+  gl_Position=uVP*vec4(vP,1.);
+}`;
 const FS_PROP = H + LIB + `
-in vec3 vP,vN,vL; in float vA; flat in vec4 vC; flat in int vM;
-layout(location=0) out vec4 g0; layout(location=1) out vec4 g1; layout(location=2) out vec4 g2; uniform float uWet,uKind,uSnowK; uniform sampler2D uNoise;
+in vec3 vP,vN,vL,vLV; in float vA; flat in vec4 vC; flat in int vM;
+layout(location=0) out vec4 g0; layout(location=1) out vec4 g1; layout(location=2) out vec4 g2; uniform float uWet,uKind,uSnowK; uniform sampler2D uNoise,uPlates;
 float seam(float a,float w){ return smoothstep(w,w*.35,abs(a)); }
 void main(){
   vec3 alb=vC.rgb,em=vec3(0),N=normalize(vN); float rough=.17,spec=1.,on=step(-.5,vC.w),br=max(vC.w,0.); vec4 n=texture(uNoise,vL.zy*.35+vL.x*.2);
-  if(vM==0){ float x=abs(vL.x),k=0.;
+  // Внешние машины игроков: двухслойный металлик-лак, стекло с локальным параллаксом салона, рефлекторная оптика, диски
+  bool player=uKind>=3.,bmw=uKind==3.,merc=uKind==4.,vw=uKind==5.,classic=uKind==6.;
+  if(player){
+    int flags=int(vC.w); float x=abs(vL.x),y=vL.y,z=vL.z;
+    float stopLamp=float(flags&1), revLamp=float((flags>>1)&1), hazLamp=float((flags>>2)&1), highBeam=float((flags>>3)&1);
+    vec3 V=normalize(-vP), LV=normalize(vLV); float nv=sat(dot(N,V)), fres=pow(max(1.-nv,1e-4),4.);
+    vec3 Rdir=reflect(-V,N);
+    // У RSX задние линзы нарисованы на общей поверхности кузова. Граница проходит внутри треугольников.
+    int mat=vM; float tailD=1.;
+    if(classic){
+      if(z>1.75&&y>.53&&y<.907&&(vM==1||vM==0||vM==4||vM==9||vM==15||vM==19)){
+        float lip=.746+.035*(x-.55);
+        float xLo=.325+abs(y-lip)*.38, xHi=.792;
+        vec2 q=abs(vec2(x-(xLo+xHi)*.5,y-lip))-vec2((xHi-xLo)*.5,.076)+.022;
+        tailD=length(max(q,0.))+min(max(q.x,q.y),0.)-.022;
+        if(z>1.855&&tailD<0.)mat=x>.702&&y<lip-.004?9:x<.442&&y<lip-.004?15:4;
+        else if(z>1.845&&tailD<.0085)mat=6;
+        else mat=0;
+      }
+      if(z< -1.62&&y>.584&&(vM==18||vM==5||vM==9))mat=x>.70?9:5;
+    }
+    if(mat==0){
+      // Кромки дверей, арок и панелей уже есть в сетках GLB.
+      // Глубокий линейный металлик с флопом: серебро уходит в жидкий металл, цвета в сочный глубокий лак
+      vec3 linC=pow(max(vC.rgb,vec3(.004)),vec3(2.2));
+      float maxC=max(linC.r,max(linC.g,linC.b)), minC=min(linC.r,min(linC.g,linC.b));
+      float isSilver=smoothstep(.20,.05,maxC-minC)*smoothstep(.16,.34,maxC);
+      float flake=.95+.10*texture(uNoise,vL.xz*16.+vL.y*11.).r;
+      vec3 base=linC*mix(.52,.40,isSilver);
+      vec3 paint=base*mix(.36,1.18,pow(max(nv,1e-4),.90))*flake;
+      float grime=smoothstep(.30,.17,y)*(.16+.36*n.r);
+      alb=mix(paint,vec3(.020,.019,.018),grime);
+      rough=mix(mix(.046,.068,1.-uWet),.34,grime);
+      spec=mix(1.,.42,grime);
+      vec3 dropN=(texture(uNoise,vL.xz*4.5+vL.y*3.2).rgb-.5)*(.020*uWet*smoothstep(.25,.75,N.y)+.004);
+      N=normalize(N+dropN);
+      if(uSnowK>0.){ float sn=smoothstep(.32,.17,y)*smoothstep(.35,.72,n.g)*uSnowK*.55; alb=mix(alb,vec3(.62,.67,.74),sn); rough=mix(rough,.68,sn); spec*=1.-.6*sn; }
+      em=vec3(.004,.006,.010)*fres*smoothstep(-.1,.45,Rdir.y);
+    } else if(mat==1){
+      // Зеркальное многослойное автостекло с геометрически точным локальным параллаксом салона и подсветки приборки
+      float rear=step(vw?1.15:.68,z), frontG=step(z,-.10);
+      vec3 pIn=vL-LV*.36;
+      float seat=smoothstep(.15,.08,abs(abs(pIn.x)-.34))*smoothstep(1.20,1.00,pIn.y)*smoothstep(.45,.06,abs(pIn.z-.24));
+      float mirIn=frontG*smoothstep(.085,.045,abs(pIn.x))*smoothstep(.038,.015,abs(pIn.y-(bmw?1.22:merc?1.26:classic?1.22:1.28)))*smoothstep(.35,.08,abs(pIn.z+.42));
+      float wheelIn=frontG*smoothstep(.14,.09,length(vec2(pIn.x+.34,pIn.y-.95)))*smoothstep(.25,.05,abs(pIn.z+.46));
+      float dashGlow=frontG*smoothstep(.14,.03,abs(pIn.x+.34))*smoothstep(.06,.01,abs(pIn.y-.92))*smoothstep(.35,.08,abs(pIn.z+.62));
+      vec3 gCol=bmw?vec3(1.,.46,.12):merc?vec3(1.,.82,.48):classic?vec3(.30,1.,.56):vec3(.25,.58,1.);
+      float defrost=rear*seam(fract(y*26.)-.5,.050)*smoothstep(.60,.46,x);
+      float frit=smoothstep(.04,.0,abs(y-(bmw?1.26:merc?1.27:classic?1.30:1.35)));
+      alb=vec3(.0015,.0025,.0035)+vec3(.018,.020,.024)*max(seat*.8,max(mirIn,wheelIn))*(1.-fres)*(1.-frit);
+      rough=.018; spec=1.;
+      em=gCol*dashGlow*.055*(1.-fres)+vec3(.014,.007,.003)*defrost;
+      float stripY=vw?2.:bmw?1.032:classic?1.275:1.035;
+      float strip=rear*seam(y-stripY,.012)*smoothstep(.145,.130,x);
+      em+=vec3(3.4,.04,.012)*stopLamp*strip;
+    } else if(mat==4||mat==9||mat==15){
+      // Объёмные секционированные задние фонари с призматической линзой и горячей нитью лампы
+      float prism=merc?(.50+.50*smoothstep(.08,.36,abs(fract(y*68.)-.5)))
+        :(.60+.40*smoothstep(.06,.34,abs(fract(x*58.)-.5))*smoothstep(.06,.34,abs(fract(y*48.)-.5)));
+      float cxL=classic?.57:vw?.622:bmw?.560:.515;
+      float dxL=(x-cxL)/.115, dyL=(y-(vw?.802:classic?.748:.715))/.055, dxS=(x-(cxL+.12))/.085;
+      float bulb=exp(-dxL*dxL-dyL*dyL);
+      float sideBulb=exp(-dxS*dxS);
+      rough=.048; spec=.98;
+      if(classic&&z>0.){
+        float lip=.746+.035*(x-.55);
+        float edge=smoothstep(-.002,-.014,tailD);
+        float divH=smoothstep(.003,.009,abs(y-(lip-.004)))+(x>.442&&x<.702?1.:0.);
+        float divV=y<lip-.004?min(smoothstep(.003,.009,abs(x-.702)),smoothstep(.003,.009,abs(x-.442))):1.;
+        float cellMask=edge*sat(divH)*divV;
+        if(mat==4){
+          float r1=length(vec2(x-.628,y-.760)), r2=length(vec2(x-.488,y-.752));
+          float ring=smoothstep(.014,.004,abs(r1-.042))+smoothstep(.014,.004,abs(r2-.040));
+          float core=exp(-r1*r1*950.)+exp(-r2*r2*1050.);
+          float bowl=sat(smoothstep(.056,.042,r1)+smoothstep(.052,.038,r2));
+          alb=mix(vec3(.028,.001,.001),vec3(.12,.003,.003),bowl)*cellMask;
+          float glow=(.12+.72*ring+1.15*core+stopLamp*(.85+3.2*ring+5.4*core))*cellMask;
+          em=vec3(1.,.014,.004)*(.72+.28*prism)*glow;
+        } else if(mat==9){
+          alb=vec3(.14,.034,.003)*cellMask;
+          em=vec3(1.,.26,.004)*prism*hazLamp*(1.2+3.6*sideBulb)*cellMask;
+        } else {
+          float drx=(x-.388)/.052, dry=(y-.702)/.044;
+          float revBulb=exp(-drx*drx-dry*dry);
+          alb=vec3(.16,.17,.18)*cellMask;
+          em=vec3(1.,.95,.84)*prism*revLamp*(1.2+4.2*revBulb)*cellMask;
+        }
+      } else if(mat==4){
+        alb=vec3(.11,.002,.003);
+        float glow=.22+.95*bulb+.45*sideBulb+stopLamp*(1.4+4.8*bulb+2.4*sideBulb);
+        em=vec3(1.,.016,.005)*prism*glow;
+      } else if(mat==9){
+        alb=vw?vec3(.08,.024,.004):classic?vec3(.14,.032,.003):vec3(.24,.058,.004);
+        em=vec3(1.,.26,.004)*prism*hazLamp*(1.2+3.8*sideBulb);
+      } else {
+        alb=vw?vec3(.09,.10,.10):vec3(.26,.27,.26);
+        em=vec3(1.,.95,.84)*prism*revLamp*(1.4+4.2*bulb);
+      }
+    } else if(mat==5){
+      // Реалистичная оптика 90-х: тёмный глубокий отражатель, френелевское стекло и точечная нить галогена
+      float hy=classic?.685:bmw?.578:merc?.566:.647, hx=classic?.548:bmw?.485:merc?.522:.455;
+      float lx=x-hx, ly=y-hy;
+      float flute=smoothstep(.08,.36,abs(fract(x*145.)-.5));
+      rough=.024; spec=1.;
+      if(classic){
+        float rOut=length(vec2(x-.618,y-.692)), rIn=length(vec2(x-.482,y-.674));
+        float bowl=smoothstep(.060,.044,rOut)+smoothstep(.054,.038,rIn);
+        float ring=smoothstep(.008,.002,abs(rOut-.049))+smoothstep(.008,.002,abs(rIn-.043));
+        float coreOut=exp(-rOut*rOut*1350.)*1.0+exp(-rOut*rOut*380.)*.28;
+        float coreIn=exp(-rIn*rIn*1500.)*1.0+exp(-rIn*rIn*420.)*.22;
+        alb=mix(vec3(.008,.010,.013),vec3(.075,.082,.090)*(.78+.22*flute),sat(bowl));
+        em=vec3(1.,.94,.82)*(8.2*coreOut+ring*.85+(.28+9.2*highBeam)*coreIn);
+      } else if(bmw){
+        // BMW E36 Bosch: контрастная чёрная маска + две отчётливые круглые линзы с галогеновым центром и тонким кольцом
+        float rOut=length(vec2(lx-.082,ly)), rIn=length(vec2(lx+.082,ly));
+        float bowl=smoothstep(.056,.042,rOut)+smoothstep(.052,.038,rIn);
+        float ring=smoothstep(.007,.002,abs(rOut-.047))+smoothstep(.007,.002,abs(rIn-.044));
+        float coreOut=exp(-rOut*rOut*1450.)*1.0+exp(-rOut*rOut*420.)*.28;
+        float coreIn=exp(-rIn*rIn*1600.)*1.0+exp(-rIn*rIn*460.)*.22;
+        alb=mix(vec3(.007,.009,.012),vec3(.065,.070,.078)*(.75+.25*flute),sat(bowl));
+        em=vec3(1.,.93,.78)*(8.0*coreOut+ring*.95+(.25+9.5*highBeam)*coreIn);
+      } else if(merc){
+        // Mercedes 190E Bosch: широкое рифлёное прямоугольное стекло (основная фара + внутренняя ПТФ + перегородка)
+        float divLine=smoothstep(.009,.002,abs(lx+.036));
+        float fRib=.60+.40*flute;
+        vec2 dMain=vec2((lx-.056)/.105,ly/.068), dFog=vec2((lx+.122)/.068,ly/.060);
+        float mainGlow=exp(-dot(dMain,dMain)*1.8)*.95+exp(-dot(dMain,dMain)*10.)*1.3;
+        float fogGlow=exp(-dot(dFog,dFog)*2.0)*.58+exp(-dot(dFog,dFog)*10.)*.75;
+        float border=smoothstep(.200,.184,abs(lx))*smoothstep(.085,.070,abs(ly));
+        alb=vec3(.040,.044,.048)*fRib*border*(1.-divLine*.85);
+        em=vec3(1.,.88,.66)*fRib*border*(1.-divLine*.9)*(6.2*mainGlow+(1.6+4.8*highBeam)*fogGlow);
+      } else {
+        // Golf II: два круглых отражателя с каждой стороны и нижние противотуманки.
+        float outer=length(vec2(x-.557,y-.647)),inner=length(vec2(x-.349,y-.658));
+        float bowls=exp(-outer*outer*780.)*8.+exp(-inner*inner*920.)*(.36+8.*highBeam);
+        alb=vec3(.18,.19,.19)*(.65+.35*flute);
+        em=vec3(1.,.90,.72)*(.095+bowls)*(.74+.26*flute);
+      }
+    } else if(mat==8){
+      // Чёткий европейский номерной знак
+      float py=classic?(z>0.?.649:.483):z>0.?(bmw?.711:merc?.691:.837):(bmw?.403:merc?.382:.453);
+      vec2 uv=vec2(vL.x*sign(z)/.52+.5,.5-(y-py)/.11);
+      uv.y=(clamp(uv.y,.02,.98)+uKind-3.)/4.;
+      alb=texture(uPlates,uv).rgb; alb*=alb*.78; em=alb*vec3(.34,.32,.28)*(z>0.?1.:.18); rough=.38; spec=.22;
+    } else if(mat==7){
+      // Зеркальный хром + фирменные эмблемы на капоте BMW и багажниках
+      alb=vec3(.56,.58,.62); rough=.040; spec=1.; em=vec3(.012)*fres;
+      bool frontBmw=bmw&&z<-1.77&&y>.64;
+      bool rearEmb=bmw&&z>2.04&&y>.85&&x<.05;
+      if(frontBmw||rearEmb){
+        vec2 p=frontBmw?vec2(vL.x,-(z+1.801))/.037:vec2(vL.x,y-.900)/.038;
+        float r=length(p);
+        if(r<.92){
+          alb=vec3(.008); rough=.07;
+          if(r<.72)alb=p.x*p.y>0.?vec3(.78):vec3(.015,.14,.58);
+          em=alb*.14;
+        }
+      }
+    } else if(mat==20){
+      // Полированная алюминиевая полка диска (у classic полка и спицы одного сплава, без стыка по высоте)
+      alb=classic?vec3(.32,.34,.37):vec3(.56,.58,.62); rough=classic?.092:.042; spec=classic?.98:1.;
+    } else if(mat==3){
+      // Металлические литые спицы диска
+      alb=merc?vec3(.34,.36,.39):classic?vec3(.32,.34,.37):vec3(.30,.32,.35); rough=classic?.092:.095; spec=.98;
+    } else if(mat==16){
+      // Вентилируемый тормозной диск с радиальной шлифовкой
+      float rz=z<0.?z+((bmw||classic)?1.26:merc?1.30:1.02):z-((bmw||classic)?1.28:merc?1.34:1.38);
+      float rr=length(vec2(y-.31,rz));
+      float grooves=.74+.26*sin(rr*420.);
+      alb=vec3(.24,.25,.27)*grooves; rough=.18; spec=.92;
+    } else if(mat==17){
+      // Тормозной суппорт
+      alb=vw?vec3(.52,.014,.010):bmw?vec3(.32,.19,.04):vec3(.20,.21,.24);
+      rough=.24; spec=.80;
+    } else if(mat==19){
+      // Глубокая сотовая сетка решётки радиатора и воздухозаборников
+      float cell=smoothstep(.15,.45,abs(fract(vL.x*70.)-.5))*smoothstep(.15,.45,abs(fract(vL.y*70.)-.5));
+      alb=vec3(.006+.010*cell); rough=.44; spec=.42;
+    } else if(mat==18){
+      // Фактурный автомобильный пластик (Sacco-накладки 190E, молдинги, сплиттер, арки GTI)
+      alb=merc?vec3(.036,.039,.044):vec3(.013,.014,.016);
+      N=normalize(N+(texture(uNoise,vL.xz*18.+vL.y*18.).rgb-.5)*.055);
+      rough=merc?.24:.46; spec=merc?.72:.42;
+    } else if(mat==2){
+      // Глубокая вулканизированная резина шины с профилем боковины
+      float rz=z<0.?z+((bmw||classic)?1.26:merc?1.30:1.02):z-((bmw||classic)?1.28:merc?1.34:1.38);
+      float rr=length(vec2(y-.31,rz));
+      float ring=.84+.16*smoothstep(.2,.8,abs(sin(rr*180.)));
+      alb=vec3(.010,.011,.012)*ring; rough=.74; spec=.28;
+    } else {
+      alb=vec3(.006); rough=.72; spec=.18;
+    }
+  }
+  else if(vM==0){ float x=abs(vL.x),k=0.;
     if(uKind<.5){ float sd=step(.60,x); k=max(k,seam(vL.z+.655,.009)*sd*step(.30,vL.y)*step(vL.y,.95)); k=max(k,seam(vL.z-.285,.009)*sd*step(.30,vL.y)); k=max(k,seam(vL.z-1.115+.30*max(0.,vL.y-.62),.009)*sd*step(.42,vL.y)*step(vL.y,.98)); k=max(k,seam(vL.y-.335,.010)*step(abs(vL.z),2.)); k=max(k,seam(x-.735,.008)*step(vL.z,-.82)*step(.72,vL.y)); k=max(k,seam(vL.z+.80+.055*vL.x*vL.x*2.,.011)*step(.80,vL.y)*step(x,.74)); k=max(k,seam(vL.z-1.60,.009)*step(.86,vL.y)*step(x,.74)); k=max(k,seam(vL.y-.905,.009)*step(2.1,vL.z)); }
     else { float sd=step(.7,x); k=max(k,seam(vL.z+1.22,.010)*sd*step(.32,vL.y)*step(vL.y,1.9)); k=max(k,seam(vL.z+.30,.010)*sd*step(.32,vL.y)); k=max(k,seam(vL.z-.86,.010)*sd*step(.5,vL.y)); k=max(k,seam(x,.009)*step(2.1,vL.z)*step(.36,vL.y)); k=max(k,seam(vL.y-1.24,.010)*sd); }
     float dirt=smoothstep(.75,.25,vL.y)*(.35+.65*n.r); alb=mix(alb,vec3(.045,.041,.036),dirt*.75); rough=mix(.17,.62,dirt); alb*=1.-.88*k; spec*=1.-.8*k; N=normalize(N+(texture(uNoise,vL.xz*2.7+vL.y).rgb-.5)*.05*uWet); }
@@ -215,8 +424,8 @@ void main(){
   else if(vM==12){ alb=vec3(.30,.17,.115); rough=.5; spec=.4; }
   else if(vM==13){ float k=vC.w; alb=k<.35?vec3(.012):k<.55?vec3(.30,.035,.028):k<.72?vec3(.05,.24,.15):k<.88?vec3(.42,.43,.44):vec3(.035,.09,.24); rough=.26; spec=.9; em=alb*.012; }
   else { alb=vec3(.010); rough=.6; spec=.4; }
-  if(uSnowK>0.){ float sn=smoothstep(.55,.80,normalize(vN).y+(n.r-.5)*.55)*uSnowK*step(.5,vA+.2); alb=mix(alb,vec3(.76,.80,.86),sn); rough=mix(rough,.82,sn); spec*=1.-.7*sn; em*=1.-sn; }
-  g0=vec4(alb*mix(.18,1.,vA),rough); g1=vec4(N,spec*mix(.3,1.,vA)); g2=vec4(em,1.);
+  if(uSnowK>0.&&!player){ float sn=smoothstep(.55,.80,normalize(vN).y+(n.r-.5)*.55)*uSnowK*step(.5,vA+.2); alb=mix(alb,vec3(.76,.80,.86),sn); rough=mix(rough,.82,sn); spec*=1.-.7*sn; em*=1.-sn; }
+  g0=vec4(alb*mix(.18,1.,vA),rough); g1=vec4(N,spec*mix(.3,1.,vA)+(player?64.:0.)); g2=vec4(em,1.);
 }`;
 const VS_LEAF = `#version 300 es
 layout(location=0) in vec4 iP; layout(location=1) in vec4 iN; uniform mat4 uVP; uniform vec3 uOff; uniform float uT; out vec2 vQ; out vec3 vP,vN; out float vK;
@@ -277,7 +486,7 @@ void main(){
   }
   if(z<1.){
     vec3 P=D*L,l=C-P; float d2=dot(l,l);
-    if(d2<R*R){ float d=sqrt(d2); l/=d; vec4 a=texture(uG0,uv),n=texture(uG1,uv); float sh=floor(n.a*.5),gl=0.; n.a-=sh*2.; if(sh>15.5){ sh-=16.; gl=vD.w>1.5?1.:0.; } /* целая часть блеска: тень рельефа от фар и искра */ float k=cone(-l)*win(d/R)*(vD.w>1.5?1.-sh/15.:1.)/(d2+(vD.w>1.5?uClose:.35)); if(k>0.){ vec3 N=normalize(n.xyz); if(gl>.5){ N=normalize(N*.55-D*.95+vec3(fract(z*9173.)-.5,0.,fract(z*5281.)-.5)); a.a=.16; n.a=1.; } vec3 c=vC.rgb*k*shade(N,-D,l,a.rgb,max(a.a,.16),n.a)*exp(-uSig*L); if(uCast>.5&&vD.w>.5&&vD.w<1.5&&L<75.&&max(c.r,max(c.g,c.b))>.0006)c*=contact(P+N*(.02+L*.0012),l,j); if(vD.w>1.5&&uHSOn>.5&&max(c.r,c.g)>.0004)c*=head(P+N*(.04+L*.0016),j,1.); sum+=c; } }
+    if(d2<R*R){ float d=sqrt(d2); l/=d; vec4 a=texture(uG0,uv),n=texture(uG1,uv); bool body=n.a>=64.; if(body)n.a-=64.; float sh=floor(n.a*.5),gl=0.; n.a-=sh*2.; if(sh>15.5){ sh-=16.; gl=vD.w>1.5?1.:0.; } /* целая часть блеска: тень рельефа от фар и искра */ float k=cone(-l)*win(d/R)*(vD.w>1.5?1.-sh/15.:1.)/(d2+(vD.w>1.5?uClose:.35)); if(k>0.){ vec3 N=normalize(n.xyz); if(gl>.5){ N=normalize(N*.55-D*.95+vec3(fract(z*9173.)-.5,0.,fract(z*5281.)-.5)); a.a=.16; n.a=1.; } vec3 c=vC.rgb*k*shade(N,-D,l,a.rgb,max(a.a,body?.052:.16),n.a)*exp(-uSig*L); if(body&&a.a<.12&&n.a>.85){ float nl=dot(N,l); vec3 h=l-D; float hl2=dot(h,h); if(nl>0.&&hl2>1e-6){ float nh=sat(dot(N,h*inversesqrt(hl2))),ca=.0055,cd=nh*nh*(ca-1.)+1.; c+=vC.rgb*k*nl*min(ca/(3.14159*cd*cd),16.)*.18*exp(-uSig*L); } } if(body&&vD.w>1.5)c/=1.+max(c.r,max(c.g,c.b))*.65; /* лак держит острый блик без выгорания в белое */ if(uCast>.5&&vD.w>.5&&vD.w<1.5&&L<75.&&max(c.r,max(c.g,c.b))>.0006)c*=contact(P+N*(.02+L*.0012),l,j); if(vD.w>1.5&&uHSOn>.5&&max(c.r,c.g)>.0004)c*=head(P+N*(.04+L*.0016),j,1.); sum+=c; } }
   }
   o=vec4(min(sum,vec3(60.)),0.);
 }`;
@@ -287,14 +496,44 @@ const FS_SSR = H + LIB + DEPTH + SKY + `
 in vec2 uv; out vec4 o; uniform sampler2D uLit,uG0,uG1; uniform mat4 uVP; uniform float uSig,uOn;
 void main(){
   vec4 b4=texture(uLit,uv); vec3 base=b4.rgb*b4.a; o=vec4(base,0.); /* альфа: сила отражения, TAA держит такие места дольше */ float z=texture(uDepth,uv).r; if(z>=1.||uOn<.5)return;
-  vec4 g=texture(uG1,uv); g.a=mod(g.a,2.); if(g.a<.12)return; float rough=texture(uG0,uv).a; if(rough>.62)return;
+  vec4 g=texture(uG1,uv), g0v=texture(uG0,uv); bool body=g.a>=64.; g.a=mod(g.a,2.); if(g.a<.12)return; float rough=g0v.a; if(rough>.62)return;
   vec3 r=rayAt(uv); float rl=length(r); vec3 D=r/rl; float L=lin(z)*rl; vec3 P=D*L,N=normalize(g.xyz);
   float j=fract(ign(gl_FragCoord.xy,0.)+uFr*.7548777), j2=fract(ign(gl_FragCoord.yx+31.7,0.)+uFr*.5698403); float a=rough*rough; // выборка GGX
   float ph=6.2831853*j2, ct=sqrt((1.-j*.92)/(1.+(a*a-1.)*j*.92)), st=sqrt(max(0.,1.-ct*ct)); vec3 T=normalize(cross(N,vec3(.01,0,1))),B=cross(N,T); vec3 M=normalize(T*cos(ph)*st+B*sin(ph)*st+N*ct);
   vec3 R=reflect(D,M); if(dot(R,N)<.01)R=reflect(D,N);
-  float F=.03+.97*pow(1.-sat(dot(-D,M)),5.), k=F*g.a*smoothstep(.62,.45,rough); if(k<.02)return;
-  // Если луч ушёл за кадр, берём свечение воздуха у ближайшего края: так лужа не обрывается в черноту
-  vec3 Ru=vec3(R.x,max(R.y,.02),R.z),c=sky(Ru)*.8; vec4 inf=uVP*vec4(Ru,0.); if(inf.w>.05){ vec2 s=inf.xy/inf.w*.5+.5; float over=max(s.y-1.,0.); vec3 e=min(textureLod(uLit,clamp(s,vec2(.01),vec2(.99,.985)),0.).rgb,vec3(1.2)); c=mix(c,e,.80*exp(-over*1.1)*smoothstep(-.35,.05,s.x)*smoothstep(1.35,.95,s.x)); }
+  float ndv=sat(dot(-D,M)), F=.03+.97*pow(1.-ndv,5.), k=F*g.a*smoothstep(.62,.45,rough);
+  vec3 reflTint=vec3(1.);
+  if(body){
+    // Двухслойный автолак, зеркальное стекло, хром и жидкий металлик-серебро
+    vec3 ga=g0v.rgb; float mx=max(ga.r,max(ga.g,ga.b)), mn=min(ga.r,min(ga.g,ga.b));
+    bool isGlass=rough<.023;
+    bool isChrome=rough<.045&&mx>.28&&(mx-mn)<.09;
+    float isMetalPaint=smoothstep(.16,.05,mx-mn)*smoothstep(.08,.22,mx)*step(.044,rough)*step(rough,.12);
+    float fCoat=(isGlass?.14:.07)+(isGlass?.86:.93)*pow(max(1.-ndv,1e-4),4.0);
+    float fMetal=isChrome?.84:mix(.08,.48,isMetalPaint)*step(rough,.14);
+    k=clamp(max(fCoat,fMetal)*g.a*smoothstep(.62,.40,rough),0.,.96);
+    if(isChrome)reflTint=mix(vec3(.92,.95,1.),ga*1.6,.45);
+    else if(isMetalPaint>.1)reflTint=mix(vec3(1.),vec3(.88,.91,.96),isMetalPaint);
+    else if(isGlass)reflTint=vec3(.84,.94,.96);
+  }
+  if(k<.02)return;
+  // Если луч ушёл за кадр, берём свечение воздуха у ближайшего края: так лужа и лак кузова не обрываются в черноту
+  vec3 Ru=vec3(R.x,max(R.y,.02),R.z),c=sky(Ru)*(body?1.55:.8);
+  if(body){ // контрастное окружение ночного города в лаке: тёмный асфальт снизу, яркий неон у горизонта, полосы фонарей сверху
+    float az=atan(R.x,R.z+1e-6);
+    float hz=smoothstep(-.015,.035,R.y)*smoothstep(.20,.035,R.y);
+    float neonL=pow(sat(.5+.5*sin(az*5.+.8)),6.)*hz, neonR=pow(sat(.5+.5*cos(az*7.-.5)),7.)*hz;
+    float lamps=pow(sat(.5+.5*sin(az*6.+1.1)),8.)*smoothstep(.10,.36,R.y)*smoothstep(.76,.32,R.y);
+    float dome=smoothstep(.05,.62,R.y);
+    vec3 cityHz=(uHaze*1.25+uFogC*2.1)*hz+mix(vec3(.25,.68,1.)*neonL+vec3(1.,.48,.22)*neonR,vec3(.55,.68,.88)*(neonL+neonR)*.45,uSky[0].w);
+    c+=cityHz*.68+vec3(.88,.93,1.)*lamps*.52+vec3(.16,.20,.26)*dome*.35;
+    if(R.y<0.){
+      float gnd=smoothstep(0.,-.10,R.y);
+      vec3 wetRoad=vec3(.007,.010,.015)+vec3(.035,.045,.065)*pow(sat(.5+.5*sin(az*4.)),4.)*smoothstep(-.25,-.02,R.y);
+      c=mix(c*.65,wetRoad,gnd);
+    }
+  }
+  vec4 inf=uVP*vec4(Ru,0.); if(inf.w>.05){ vec2 s=inf.xy/inf.w*.5+.5; float over=max(s.y-1.,0.); vec3 e=min(textureLod(uLit,clamp(s,vec2(.01),vec2(.99,.985)),0.).rgb,vec3(1.6)); c=mix(c,e,(body?.52:.80)*exp(-over*1.1)*smoothstep(-.35,.05,s.x)*smoothstep(1.35,.95,s.x)); }
   float t=.12+L*.012, pt=0.; bool hit=false; vec2 hs=vec2(0);
   for(int i=0;i<30;i++){
     float tt=t*(1.+.22*j); vec4 q=uVP*vec4(P+R*tt,1.); if(q.w<NEAR)break; vec2 s=q.xy/q.w*.5+.5; if(any(lessThan(s,vec2(0)))||any(greaterThan(s,vec2(1))))break;
@@ -303,7 +542,7 @@ void main(){
     pt=tt; t*=1.25; if(t>240.)break;
   }
   if(hit){ vec2 e=smoothstep(vec2(0),vec2(.07),hs)*smoothstep(vec2(1),vec2(.93),hs); c=mix(c,min(textureLod(uLit,hs,0.).rgb,vec3(14.)),e.x*e.y); }
-  o=vec4(base*(1.-k*.5)+c*k*exp(-L*uSig),k);
+  o=vec4(base*(1.-k*(body?.62:.5))+c*reflTint*k*exp(-L*uSig),k);
 }`;
 const FS_TAA = H + LIB + DEPTH + `
 in vec2 uv; out vec4 o; uniform sampler2D uCur,uHist; uniform vec2 uRes; uniform mat4 uPrev; uniform vec3 uMove; uniform float uMix;
@@ -352,7 +591,7 @@ void main(){
   c+=texture(uBloom,uv).rgb*.046+texture(uStreak,uv).rgb*vec3(.60,.75,1.)*.07; c*=uExp*(1.-.42*smoothstep(.38,1.12,r)); c=mix(c,vec3(dot(c,vec3(.3)))*vec3(1.6,.32,.20),uHurt*smoothstep(.2,.95,r)*.8); c=agx(c*uFade);
   c+=(h21(gl_FragCoord.xy+fract(uFr*.618)*311.)-.5)*(.034*(1.-c)+.005); o=vec4(clamp(c,0.,1.),1.);
 }`;
-const FS_GHOST = H + LIB + `in vec3 vP,vN,vL; in float vA; flat in vec4 vC; flat in int vM; out vec4 o; uniform sampler2D uDepth; uniform vec2 uRes; uniform float uT; const float NEAR=.35,FAR=1400.; uniform vec3 uCZ;
+const FS_GHOST = H + LIB + `in vec3 vP,vN,vL,vLV; in float vA; flat in vec4 vC; flat in int vM; out vec4 o; uniform sampler2D uDepth; uniform vec2 uRes; uniform float uT; const float NEAR=.35,FAR=1400.; uniform vec3 uCZ;
 void main(){ float z=texture(uDepth,gl_FragCoord.xy/uRes).r; if(dot(vP,-uCZ)>NEAR*FAR/(FAR-z*(FAR-NEAR)))discard; float f=1.-abs(dot(normalize(vN),normalize(vP))); f*=f; float s=.6+.4*sin(vL.y*90.-uT*9.); o=vec4(vC.rgb*(.03+.85*f)*s*smoothstep(3.,9.,length(vP)),0.); }`;
 
 ND.glsl = { H, LIB, DEPTH };

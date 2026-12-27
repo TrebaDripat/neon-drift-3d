@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>NEON DRIFT 3D</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="rally.css">
 <link rel="stylesheet" href="radio.css">
+<link rel="stylesheet" href="mp.css">
 </head>
 <body class="menu">
 <canvas id="view" aria-label="Вид из кабины на ночную дорогу"></canvas>
@@ -19,6 +21,7 @@
   <div class="hull"><small>Корпус</small><i><em id="hull"></em></i></div>
   <div class="drift" id="drift"><small id="angle"></small><b id="points"></b></div>
   <div id="zone"></div>
+  <div id="peerHud" hidden><b id="peerGap"></b><small id="peerMeta"></small></div>
   <p id="legend"><kbd>Мышь</kbd> кнопки, колесо ручки <kbd>K</kbd> играть <kbd>[</kbd><kbd>]</kbd> треки <kbd>−</kbd><kbd>=</kbd> громкость <kbd>O</kbd> своя музыка</p>
   <div id="tip"></div>
 </div>
@@ -29,6 +32,18 @@
 
 <main id="menu">
   <h1>Neon Drift <span>3D</span></h1>
+  <section class="garage" aria-label="Машина">
+    <div class="garage-top">
+      <div class="cars" id="cars" role="group" aria-label="Выбор машины">
+        <button type="button" data-car="bmw">BMW E36</button>
+        <button type="button" data-car="merc">Mercedes 190E</button>
+        <button type="button" data-car="vw">VW Golf II GTI</button>
+        <button type="button" data-car="classic">Купе ND</button>
+      </div>
+      <div class="paints" id="paints" role="group" aria-label="Цвет кузова"></div>
+    </div>
+    <p class="car-meta"><b id="carSpec"></b> <span id="carText"></span></p>
+  </section>
   <div class="modes">
     <section aria-labelledby="hSnow">
       <h2 id="hSnow">Снег</h2>
@@ -43,7 +58,7 @@
     </section>
   </div>
   <footer>
-    <div class="tools"><button id="music" type="button">Музыка</button><button id="prefs" type="button">Настройки</button></div>
+    <div class="tools"><button id="duo" type="button">Вдвоём</button><button id="music" type="button">Музыка</button><button id="prefs" type="button">Настройки</button></div>
     <p class="keys"><kbd>W A S D</kbd> ехать <kbd>Пробел</kbd> ручник <kbd>G</kbd> ручная коробка <kbd>E Q</kbd> передачи <kbd>I</kbd> магнитола ближе <kbd>R</kbd> заново или на дорогу <kbd>L</kbd> фары <kbd>V</kbd> дворники <kbd>H</kbd> сигнал <kbd>Esc</kbd> пауза</p>
     <p class="keys tap">Газ сам. Стрелки поворачивают, «Ручник» помогает начать занос.</p>
   </footer>
@@ -52,6 +67,7 @@
 <section id="rallyMenu" hidden></section>
 <section id="result" hidden></section>
 <section id="radio" hidden></section>
+<dialog id="mp" aria-labelledby="mpTitle"></dialog>
 
 <section id="card" hidden role="dialog" aria-modal="true" aria-labelledby="cardTitle">
   <h2 id="cardTitle"></h2>
@@ -96,6 +112,8 @@
 <script src="js/radio-ui.js"></script>
 <script src="js/voice.js"></script>
 <script src="js/rally-ui.js"></script>
+<script src="js/net.js"></script>
+<script src="js/mp-ui.js"></script>
 <script src="js/input.js"></script>
 <script src="js/game.js"></script>
 </body>

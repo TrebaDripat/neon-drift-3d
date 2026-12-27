@@ -173,7 +173,7 @@ require('./js/models.js');
 const M = globalThis.ND.models, bin = s => { const b = Buffer.from(s, 'base64'); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); };
 const load = name => { const g = M.groups[name], v = new DataView(bin(g.v)), I = g.big ? new Uint32Array(bin(g.i)) : new Uint16Array(bin(g.i)), P = Array.from({ length: g.n }, (_, i) => [0, 1, 2].map(k => g.lo[k] + g.size[k] * v.getUint16(i * 12 + k * 2, true) / 65535)); return { g, I, P }; };
 test('запечённые модели целы: размеры, индексы, свет через окна', () => {
-  for (const name of ['static', 'outer', 'wheel', 'hand', 'sleeve', 'blade', 'charm', 'sedan', 'van', 'walker', 'stander']) { const { g, I } = load(name); assert.equal(I.length, g.t * 3, name); assert.ok(I.every(i => i < g.n), name + ': индекс за пределами'); assert.ok(g.a.length >= 1 && g.a.every(a => bin(a).byteLength === g.n * 4), name + ': нет данных о свете'); assert.ok(g.t < 95000, name + ': слишком тяжёлая'); }
+  for (const name of ['static', 'outer', 'wheel', 'wheelMerc', 'wheelVw', 'wheelClassic', 'classicRings', 'classic', 'bmw', 'merc', 'vw', 'hand', 'sleeve', 'blade', 'charm', 'sedan', 'van', 'walker', 'stander']) { const { g, I } = load(name); assert.equal(I.length, g.t * 3, name); assert.ok(I.every(i => i < g.n), name + ': индекс за пределами'); assert.ok(g.a.length >= 1 && g.a.every(a => bin(a).byteLength === g.n * 4), name + ': нет данных о свете'); assert.ok(g.t < 95000, name + ': слишком тяжёлая'); }
   assert.equal(M.groups.hand.a.length, 2, 'левой и правой руке свет считается отдельно');
 });
 /* Карта взгляда с шагом 0,5°: scan(глаза) — куда луч упёрся в салон, glass(глаза, луч) — насколько он внутри стекла (минус — внутри, метры) */

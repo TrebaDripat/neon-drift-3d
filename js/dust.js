@@ -15,6 +15,15 @@ class Dust {
       while (this.acc[i] > 1) { this.acc[i]--; const side = i % 2 ? 1 : -1, out = side * (.5 + J() * 1.2) + clamp(-car.v * .22, -2, 2), up = (wet ? 1.6 : .5) + J() * (wet ? 1.6 : 1) + slip * .8, keep = wet ? .55 : .35; this.add(w.x + (J() - .5) * .2, car.y + .10, w.z + (J() - .5) * .2, wx * keep + ch * out, up, wz * keep + sh * out, wet ? .10 : .16, wet ? .55 : .85 + slip * .5, wet ? .45 : .9 + J() * .9, wet ? .16 : .11 + slip * .15); }
     });
   }
+  stepPeer(dt, peer, cold, ref, wet = 1) { // снежная пыль или брызги из-под колёс напарника
+    if (!peer || !peer.live || peer.air) return;
+    if (ref && Math.hypot(peer.x - ref.x, peer.z - ref.z) > 95) return;
+    if (!cold && wet < .5) return;
+    const v = Math.hypot(peer.u, peer.v); if (v < 3.5) return;
+    const J = Math.random, sh = Math.sin(peer.h), ch = Math.cos(peer.h), wx = peer.u * sh + peer.v * ch, wz = -peer.u * ch + peer.v * sh, slip = peer.skid || 0;
+    const rate = (cold ? 18 * smooth(3, 18, v) + slip * v * 2.4 : 8 * smooth(8, 22, v) + slip * 14); this.pacc = Math.min((this.pacc || 0) + rate * dt, 4);
+    while (this.pacc > 1) { this.pacc--; const side = J() < .5 ? -1 : 1, x = peer.x - sh * 1.3 + ch * side * .75, z = peer.z + ch * 1.3 + sh * side * .75, out = side * (.4 + J() * 1.0) + clamp(-peer.v * .2, -2, 2); this.add(x, peer.y + .12, z, wx * .35 + ch * out, (cold ? .55 : 1.1) + J() * .9 + slip * .7, wz * .35 + sh * out, cold ? .16 : .10, cold ? .85 + slip * .5 : .5, cold ? .85 + J() * .7 : .4, cold ? .10 + slip * .14 : .11); }
+  }
   // Нос вошёл в снег: сноп над капотом
   burst(car, power) { const sh = Math.sin(car.h), ch = Math.cos(car.h), J = Math.random, wx = car.u * sh + car.v * ch, wz = -car.u * ch + car.v * sh; for (let i = 0; i < 26 + power * 60; i++) { const a = (J() - .5) * 1.7, f = 2.1 + J() * .5; this.add(car.x + sh * f + ch * a, car.y + .35 + J() * .4, car.z - ch * f + sh * a, wx * .75 + (J() - .5) * 3, 1.6 + J() * 3.4 * (.5 + power), wz * .75 + (J() - .5) * 3, .16 + J() * .16, .9 + J() * .8, .6 + J() * .9, .34 + power * .25); } }
   // Свет облачку считаем один раз на процессоре: воздух вокруг и луч фар

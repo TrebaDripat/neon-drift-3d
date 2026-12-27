@@ -1,0 +1,381 @@
+'use strict';
+// Тесты четырёх машин (BMW E36 RWD, Mercedes 190E AWD, VW Golf GTI FWD, Купе ND RWD), их 3D-моделей, мягкого контакта и протокола мультиплеера на двоих.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+for (const f of ['core', 'road', 'stage', 'car', 'models', 'tracks', 'dust', 'net']) require('./js/' + f + '.js');
+const ND = globalThis.ND, { Road, Stage, Car, peerContact, STEP, CARS, CAR_LIST, PAINTS, paintOf, net } = ND;
+const bench = require('./tools/handling.cjs');
+const idle = { steer: 0, gas: 0, brake: 0, hand: false };
+const run = (car, sec, inp, each) => { for (let i = 0; i < sec / STEP; i++) { car.step(STEP, typeof inp === 'function' ? inp(car, i * STEP) : { ...idle, ...inp }); each?.(car, i * STEP); } return car; };
+
+test('четыре машины запечены в models.js с ненулевой геометрией', () => {
+  for (const id of CAR_LIST) {
+    const g = ND.models.groups[CARS[id].model];
+    assert.ok(g, 'нет модели ' + id);
+    assert.ok(g.n > 5000 && g.t > 10000, `${id}: слишком мало треугольников (${g.t})`);
+  }
+});
+
+test('BMW (RWD), Mercedes (AWD) и VW Golf (FWD) реально различаются по разгону и приводу на снегу', () => {
+  const res = {};
+  for (const id of CAR_LIST) {
+    const r = new Stage(7, { ice: .3, hard: .55 }), c = new Car(r, 12, 0, id);
+    run(c, 5, { gas: 1 });
+    assert.ok(Number.isFinite(c.x) && Number.isFinite(c.u) && c.u > 12, `${id} не разогнался: ${c.u}`);
+    res[id] = { s: c.loc.s, u: c.u, spinf: c.spinf, spin: c.spin };
+  }
+  // Полный привод Mercedes на снегу со старта уходит заметно дальше монопривода
+  assert.ok(res.merc.s > res.bmw.s + 5, `AWD (${res.merc.s.toFixed(1)} м) должен стартовать по снегу быстрее RWD (${res.bmw.s.toFixed(1)} м)`);
+  // У VW (FWD) крутятся передние колёса, задние не буксуют под газом
+  const vw = new Car(bench.SNOW, 12, 0, 'vw');
+  run(vw, 1.2, { gas: 1 });
+  assert.ok(vw.spinf > .05, 'у FWD передние колёса должны тянуть: spinf=' + vw.spinf);
+  assert.ok(Math.abs(vw.spin) < .05, 'у FWD задние колёса не должны буксовать от газа: spin=' + vw.spin);
+  // У BMW (RWD) наоборот: передние не буксуют, задние тянут
+  const bmw = new Car(bench.SNOW, 12, 0, 'bmw');
+  run(bmw, 1.2, { gas: 1 });
+  assert.equal(bmw.spinf, 0);
+  assert.ok(bmw.spin > .05, 'у RWD задние колёса должны тянуть: spin=' + bmw.spin);
+});
+
+test('все четыре машины тормозят, управляются и проходят зимнюю дорогу автопилотом', () => {
+  for (const id of CAR_LIST) {
+    const r = new Stage(4, { ice: .3, hard: .55 }), c = new Car(r, 12, 0, id);
+    for (let i = 0; i < 45 / STEP && !c.wrecked; i++) c.step(STEP, ND.pilot(c, r, { pace: .75 }));
+    assert.ok(!c.wrecked, `${id} разбился на ${c.loc.s.toFixed(0)} м`);
+    assert.ok(c.loc.s > 400, `${id} проехал слишком мало: ${c.loc.s.toFixed(0)} м`);
+  }
+});
+
+test('VW Golf (FWD) позволяет дёрнуть ручник под газом и пойти в занос', () => {
+  const c = new Car(bench.SNOW, 12, 0, 'vw'); c.u = 18; c.gear = 1; c.sync();
+  let peak = 0;
+  run(c, 1.0, { steer: 1, hand: true, gas: .6 }, q => peak = Math.max(peak, Math.abs(q.beta)));
+  assert.ok(peak > .22 && peak < 1.3, 'занос FWD ручником: ' + peak.toFixed(2));
+  assert.ok(c.clutch > .8, 'у FWD ручник не разрывает сцепление передних колёс');
+  // Отпустили ручник и держим газ: передний привод вытягивает машину обратно
+  run(c, 2.0, { steer: 0, hand: false, gas: .7 });
+  assert.ok(Math.abs(c.beta) < .15, 'FWD должен вытягиваться из заноса газом: beta=' + c.beta.toFixed(2));
+});
+
+test('палитра красок возвращает 6 уникальных цветов и родной цвет машины', () => {
+  assert.equal(PAINTS.length, 6);
+  assert.deepEqual(paintOf('bmw'), CARS.bmw.color);
+  assert.deepEqual(paintOf('merc', 'silver'), CARS.merc.color);
+  assert.deepEqual(paintOf('vw', 'red'), PAINTS.find(p => p.id === 'red').rgb);
+});
+
+test('мягкий контакт в P2P отталкивает при перекрытии без телепортов и мгновенного разрушения', () => {
+  const r = new Road(3), a = new Car(r, 40, -0.5, 'bmw'); a.u = 25; a.sync();
+  const x0 = a.x, peer = { live: true, car: 'merc', x: a.x + 1.1, y: a.y, z: a.z, h: a.h, u: 25, v: 0 };
+  const v = peerContact(a, peer, STEP);
+  assert.ok(v > 0, 'контакт должен сработать при перекрытии бортов');
+  assert.ok(a.x < x0, 'машину должно мягко оттолкнуть влево от соседа справа');
+  assert.ok(Math.abs(a.x - x0) < .5, 'без телепорта');
+  assert.equal(a.hull, 100, 'мягкое касание не должно мгновенно разрушать корпус');
+  // Далеко стоящая машина контакта не вызывает
+  const far = { ...peer, x: a.x + 8 };
+  assert.equal(peerContact(a, far, STEP), 0);
+});
+
+test('бинарная упаковка телеметрии сохраняет все поля и битовые флаги', () => {
+  const raw = net.packState(null, { seq: 42, t: 12.5, x: -3.25, y: 1.5, z: -240.75, h: .42, u: 28.5, v: -4.2, r: .31, s: 245.5, hull: 87.5, brake: true, high: true, rev: false, hazard: true, wrecked: false, air: true, skid: .8 });
+  assert.equal(raw.byteLength, 48);
+  const o = net.unpackState(raw.buffer);
+  assert.equal(o.seq, 42);
+  assert.ok(Math.abs(o.x - (-3.25)) < 1e-4 && Math.abs(o.z - (-240.75)) < 1e-3);
+  assert.ok(Math.abs(o.u - 28.5) < 1e-3 && Math.abs(o.s - 245.5) < 1e-2);
+  assert.equal(o.brake, true); assert.equal(o.high, true); assert.equal(o.rev, false);
+  assert.equal(o.hazard, true); assert.equal(o.wrecked, false); assert.equal(o.air, true);
+  assert.ok(Math.abs(o.skid - .8) < .07);
+});
+
+test('RemoteCar интерполирует позицию, кратчайший угол и отбрасывает устаревшие пакеты', () => {
+  const rc = new net.RemoteCar(); rc.setProfile('merc', 'black');
+  rc.push({ seq: 1, x: 0, y: 0, z: 0, h: 3.05, u: 10, v: 0, r: 0, s: 10, hull: 100, brake: false, skid: 0 }, 1000);
+  rc.push({ seq: 2, x: 0, y: 0, z: -10, h: -3.05, u: 10, v: 0, r: 0, s: 20, hull: 100, brake: true, skid: .5 }, 1100);
+  // Пакет с меньшим seq игнорируется
+  rc.push({ seq: 1, x: 999, y: 0, z: 999, h: 0, u: 0, v: 0, r: 0, s: 0, hull: 0 }, 1120);
+  const mid = rc.sample(1125); // target = 1050 (ровно середина между 1000 и 1100)
+  assert.equal(mid.live, true);
+  assert.equal(mid.car, 'merc');
+  assert.ok(Math.abs(mid.z - (-5)) < .05, 'z=' + mid.z);
+  assert.ok(Math.abs(Math.abs(mid.h) - Math.PI) < .05, 'угол должен идти через PI, а не через 0: h=' + mid.h);
+  // После таймаута > 4.5 с машина помечается неживой
+  assert.equal(rc.sample(6000).live, false);
+});
+
+test('кодирование и декодирование ручного SDP-кода валидирует формат', () => {
+  const s = net.encodeSignal({ type: 'offer', sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' });
+  assert.ok(s.startsWith('ND1:'));
+  const d = net.decodeSignal(s);
+  assert.equal(d.type, 'offer'); assert.ok(d.sdp.includes('127.0.0.1'));
+  assert.throws(() => net.decodeSignal('мусор'));
+});
+
+test('комната строго на 2 игроков: третий получает отказ full', async () => {
+  const sent = [];
+  const room = new net.NetRoom();
+  room.role = 'host'; room.code = 'TEST22'; room.status = 'waiting'; room.offerId = 'O1';
+  room.lastOffer = { type: 'offer', sdp: 'v=0' };
+  room.bus = { sendLocal: m => sent.push(m), publishOffer() {}, close() {} };
+  await room.onHostSignal({ t: 'join', from: 'guest-1' });
+  assert.equal(room.locked, true);
+  assert.equal(room.peerId, 'guest-1');
+  assert.ok(sent.some(m => m.t === 'offer' && m.to === 'guest-1'), 'первому гостю отправлен offer');
+
+  // Пытается зайти третий игрок
+  await room.onHostSignal({ t: 'join', from: 'guest-2' });
+  assert.equal(room.peerId, 'guest-1', 'peerId не перезаписан третьим игроком');
+  assert.ok(sent.some(m => m.t === 'full' && m.to === 'guest-2'), 'третьему игроку отправлен отказ full');
+});
+
+test('bindChannels сразу переводит в connected, если ctrl уже open (гонка ondatachannel в Chrome)', () => {
+  let opened = 0;
+  const room = new net.NetRoom({ open() { opened++; } });
+  room.role = 'guest'; room.status = 'connecting';
+  const ctrl = { readyState: 'open', send() {}, close() {} };
+  const st = { readyState: 'open', send() {}, close() {} };
+  room.bindChannels(ctrl, st);
+  assert.equal(room.connected, true);
+  assert.equal(opened, 1);
+  room.close();
+});
+
+test('следы и пыль напарника работают без ошибок', () => {
+  const r = new Stage(5), tr = new ND.Tracks(512), du = new ND.Dust();
+  const p = { live: true, car: 'vw', x: 0, y: 0, z: -20, h: 0, u: 16, v: -2, air: false, skid: .5 };
+  const ref = { x: 0, z: -10 };
+  for (let i = 0; i < 40; i++) {
+    p.z -= 16 * STEP;
+    tr.stepPeer(STEP, p, r, ref);
+    du.stepPeer(STEP, p, true, ref, 1);
+  }
+  assert.ok(tr.total > 4, 'следы напарника на снегу должны записываться: ' + tr.total);
+  let liveDust = 0; for (let i = 8; i < du.p.length; i += 11) if (du.p[i] > 0) liveDust++;
+  assert.ok(liveDust > 5, 'снежная пыль из-под колёс напарника должна появляться');
+
+  // Далёкий напарник (>120 м для следов, >95 м для пыли) и сухой тоннель не засоряют буферы
+  const before = tr.total;
+  const far = { ...p, z: -500 };
+  tr.stepPeer(STEP, far, r, ref);
+  assert.equal(tr.total, before, 'следы далёкого напарника не должны писаться');
+  assert.equal(tr.peerLi, 0, 'при отсечении далёкого напарника peerLi сбрасывается');
+  const duDry = new ND.Dust();
+  for (let i = 0; i < 30; i++) duDry.stepPeer(STEP, p, false, ref, 0);
+  let dryCount = 0; for (let i = 8; i < duDry.p.length; i += 11) if (duDry.p[i] > 0) dryCount++;
+  assert.equal(dryCount, 0, 'в сухом тоннеле брызг быть не должно');
+});
+
+test('торможение с рулём на мокром асфальте и снегу не блокирует перед у AWD и FWD, а разгон по прямой не визжит', () => {
+  const D = 180 / Math.PI;
+  for (const [name, road] of [['WET', bench.WET], ['SNOW', bench.SNOW]]) {
+    for (const id of CAR_LIST) {
+      const c = new Car(road, 50, 0, id); c.u = 50 / 3.6; c.gear = 1; c.sync();
+      let minR = 9;
+      run(c, 4, (q, t) => q.speed > .6 ? { ...idle, brake: 1, steer: t > .2 ? 1 : 0 } : { ...idle, hand: true }, q => { minR = Math.min(minR, q.r * D); });
+      assert.ok(minR > -3 && c.h * D > 10, `${name} ${id}: нос повернул на ${(c.h * D).toFixed(1)}°, minR=${minR.toFixed(1)}`);
+    }
+  }
+  // Прямой разгон: нет ложного громкого визга и Mercedes (AWD) не переключается 1->2 слишком рано
+  const vwWet = new Car(bench.WET, 50, 0, 'vw'); let maxVwSkid = 0;
+  run(vwWet, 4, { gas: 1 }, q => maxVwSkid = Math.max(maxVwSkid, q.skid));
+  assert.ok(maxVwSkid < .20, 'VW на мокрой прямой не должен визжать: ' + maxVwSkid.toFixed(2));
+
+  const mercWet = new Car(bench.WET, 50, 0, 'merc'); let shift12 = 0, prevG = 0;
+  run(mercWet, 5, { gas: 1 }, q => { if (q.gear === 1 && prevG === 0) shift12 = q.rpm; prevG = q.gear; });
+  assert.ok(shift12 > 5500, 'AWD Mercedes не должен рано уходить на 2-ю: ' + Math.round(shift12));
+});
+
+test('защита от битых, NaN и вредоносных сетевых пакетов (prototype lookup, SDP, unpackState, RemoteCar clamp)', () => {
+  // Prototype lookup не роняет выбор машины и цвета
+  assert.deepEqual(paintOf('constructor', 'toString'), CARS.bmw.color);
+  const c = new Car(new Road(3), 40, 0, 'constructor');
+  assert.equal(c.kind, 'bmw');
+  assert.equal(peerContact(c, { live: true, car: '__proto__', x: c.x + 20, y: c.y, z: c.z, h: c.h, u: 0, v: 0 }, STEP), 0);
+
+  // unpackState отклоняет неверную длину, некратные 4 байта и NaN/Infinity
+  assert.equal(net.unpackState(new ArrayBuffer(10)), null);
+  assert.equal(net.unpackState(new ArrayBuffer(49)), null);
+  const bad = new Float32Array(12); bad[2] = NaN;
+  assert.equal(net.unpackState(bad.buffer), null);
+  const inf = new Float32Array(12); inf[6] = Infinity;
+  assert.equal(net.unpackState(inf.buffer), null);
+
+  // decodeSignal отклоняет неверные типы, отсутствие v=0 и лишние поля
+  assert.throws(() => net.decodeSignal(net.encodeSignal({ type: 'pranswer', sdp: 'v=0\r\n' })));
+  assert.throws(() => net.decodeSignal(net.encodeSignal({ type: 'offer', sdp: 'invalid' })));
+  const clean = net.decodeSignal(net.encodeSignal({ type: 'offer', sdp: 'v=0\r\n', extra: '<img src=x>' }));
+  assert.deepEqual(Object.keys(clean), ['type', 'sdp']);
+
+  // RemoteCar: prototype-safe setProfile и clamp на первом пакете (нет прыжка вперёд при target < H[0].at)
+  const rc = new net.RemoteCar();
+  rc.setProfile('constructor', 'toString');
+  assert.equal(rc.car, 'bmw');
+  rc.push({ seq: 1, x: 0, y: 0, z: -10, h: 0, u: 20, v: 0, r: 0, s: 10, hull: 100 }, 1000);
+  rc.push({ seq: 2, x: 0, y: 0, z: -20, h: 0, u: 20, v: 0, r: 0, s: 20, hull: 100 }, 1040);
+  const early = rc.sample(1050); // target = 975 < H[0].at (1000)
+  assert.equal(early.z, -10, 'при target < H[0].at должен зажимать на H[0], а не прыгать к H[last]');
+});
+
+test('NetRoom.close() отвязывает обработчики, гасит таймеры и инкрементирует gen для защиты от гонок await', () => {
+  let closedEvents = 0;
+  const room = new net.NetRoom({ leave() { closedEvents++; } });
+  const ctrl = { readyState: 'open', send() {}, close() {} };
+  const st = { readyState: 'open', send() {}, close() {} };
+  room.role = 'guest'; room.status = 'connecting';
+  room.bindChannels(ctrl, st);
+  const g0 = room.gen;
+  room.close();
+  assert.equal(room.gen, g0 + 1);
+  assert.equal(ctrl.onopen, null);
+  assert.equal(ctrl.onmessage, null);
+  assert.equal(ctrl.onclose, null);
+  assert.equal(st.onmessage, null);
+  assert.equal(closedEvents, 0);
+});
+
+test('MpPanel экранирует XSS в статусе/предупреждении и фильтрует вредоносный cfg/peer', () => {
+  require('./js/mp-ui.js');
+  const listeners = {};
+  const fakeNodes = {};
+  const dlg = {
+    open: true, innerHTML: '',
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+    querySelector(sel) { return fakeNodes[sel] || null; },
+    showModal() { this.open = true; }, close() { this.open = false; }
+  };
+  const room = { status: 'connected', connected: true, role: 'guest', code: 'ABC123', rtt: 15, sendCtrl() {}, disconnect() {} };
+  const panel = ND.MpPanel(dlg, room, { getSelf: () => ({ car: 'bmw', paint: 'blue' }) });
+  panel.setConfig({ track: '<img src=x onerror=alert(1)>', time: '"><svg>', contact: '"><img src=x onerror=1>' });
+  assert.equal(panel.config.track, 'winter');
+  assert.equal(panel.config.time, 'evening');
+  assert.equal(panel.config.contact, true);
+  panel.setPeer({ car: 'constructor', paint: '"><script>', ready: true });
+  assert.equal(panel.peerInfo.car, 'bmw');
+  panel.setStatus('<img src=x onerror=alert(1)>');
+  panel.setWarn('<script>alert(1)</script>');
+  panel.sync();
+  assert.ok(!dlg.innerHTML.includes('<script>'), 'XSS тег <script> не должен попасть в innerHTML');
+  assert.ok(!dlg.innerHTML.includes('<img '), 'XSS тег <img> не должен попасть в innerHTML');
+  assert.ok(dlg.innerHTML.includes('&lt;script&gt;'), 'текст предупреждения должен быть экранирован');
+});
+
+test('комната ждёт готовности гостя и сбрасывает её после возвращения', () => {
+  require('./js/mp-ui.js');
+  let click, starts = 0;
+  const dlg = { open: true, addEventListener(ev, fn) { if (ev === 'click') click = fn; },
+    querySelector() { return null; } };
+  const panel = ND.MpPanel(dlg, { connected: true, role: 'host' }, {
+    getSelf: () => ({ car: 'bmw', paint: 'blue' }), onStart: () => starts++
+  });
+  const start = () => click({ target: { closest: () => ({ dataset: { mp: 'start' } }) } });
+  panel.sync();
+  assert.match(dlg.innerHTML, /data-mp="start" disabled/);
+  start(); assert.equal(starts, 0);
+  panel.setPeer({ car: 'merc', ready: true });
+  assert.doesNotMatch(dlg.innerHTML, /data-mp="start" disabled/);
+  start(); assert.equal(starts, 1);
+  panel.resetReady(); start(); assert.equal(starts, 1);
+});
+
+test('недопустимые координаты и скорости не попадают в эффекты напарника', () => {
+  for (const field of ['s','x','y','z','u','v','r']) {
+    const packet = net.packState(null, { [field]: 1e30 });
+    assert.equal(net.unpackState(packet), null, field);
+  }
+});
+
+test('у каждой машины есть отдельные секции оптики и номера спереди и сзади', () => {
+  for (const id of CAR_LIST) {
+    const g = ND.models.groups[id], v = Buffer.from(g.v, 'base64'), sides = new Set();
+    for (let i = 0; i < v.length; i += 12) {
+      const z = g.lo[2] + v.readUInt16LE(i+4) * g.size[2] / 65535;
+      if (Math.abs(z) > 1.6) sides.add(v.readUInt16LE(i+6) * Math.sign(z));
+    }
+    for (const mat of [-5,-8,-9,4,8,9,15]) assert.ok(sides.has(mat), id+' материал '+mat);
+  }
+});
+
+test('полигональные машины содержат тормоза, решётки, полки дисков и не имеют вырожденных треугольников', () => {
+  for (const id of CAR_LIST) {
+    const g = ND.models.groups[id], v = Buffer.from(g.v, 'base64'), ib = Buffer.from(g.i, 'base64');
+    const idx = g.big ? new Uint32Array(ib.buffer, ib.byteOffset, ib.byteLength / 4) : new Uint16Array(ib.buffer, ib.byteOffset, ib.byteLength / 2);
+    const mats = new Set();
+    for (let i = 0; i < v.length; i += 12) {
+      mats.add(v.readUInt16LE(i + 6));
+      const nx = v.readInt8(i + 8), ny = v.readInt8(i + 9), nz = v.readInt8(i + 10);
+      assert.ok(nx * nx + ny * ny + nz * nz > 0, id + ': нулевая нормаль');
+    }
+    for (const m of [0, 1, 2, 3, 7, 16, 17, 18, 19, 20]) assert.ok(mats.has(m), id + ' нет материала ' + m);
+    let degen = 0;
+    for (let i = 0; i < idx.length; i += 3) if (idx[i] === idx[i + 1] || idx[i + 1] === idx[i + 2] || idx[i + 2] === idx[i]) degen++;
+    assert.equal(degen, 0, `${id}: вырожденных треугольников ${degen}`);
+    assert.ok(g.t < 45000, `${id}: слишком много треугольников (${g.t})`);
+  }
+});
+
+test('в игре именно подготовленные GLB, без смещения колёс и потери материалов', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const { MAT } = require('./tools/street.cjs');
+  for (const id of CAR_LIST) {
+    const file = fs.readFileSync(path.join(__dirname, 'tools', 'cars', id + '.glb'));
+    const doc = JSON.parse(file.toString('utf8', 20, 20 + file.readUInt32LE(12)));
+    const g = ND.models.groups[id], v = Buffer.from(g.v, 'base64'), indices = Buffer.from(g.i, 'base64');
+    const start = 28 + file.readUInt32LE(12);
+    let n = 0, count = 0;
+    for (const p of doc.meshes[0].primitives) {
+      const name = doc.materials[p.material].name, pos = doc.accessors[p.attributes.POSITION], idx = doc.accessors[p.indices];
+      const xyz = start + doc.bufferViews[pos.bufferView].byteOffset, ix = start + doc.bufferViews[idx.bufferView].byteOffset;
+      for (let i = 0; i < pos.count; i++) {
+        const o = (n + i) * 12;
+        assert.equal(v.readUInt16LE(o + 6), MAT[name], id + ' ' + name);
+        for (let a = 0; a < 3; a++) {
+          const x = g.lo[a] + g.size[a] * v.readUInt16LE(o + a * 2) / 65535;
+          assert.ok(Math.abs(x - file.readFloatLE(xyz + i * 12 + a * 4)) < .00005, id + ' координаты ' + name);
+        }
+      }
+      for (let i = 0; i < idx.count; i++) assert.equal(indices.readUInt16LE(2 * (count + i)), n + file.readUInt16LE(ix + i * 2), id);
+      count += idx.count; n += pos.count;
+    }
+    assert.equal(n, g.n); assert.equal(count, g.t * 3);
+  }
+});
+
+test('оригинальное купе остаётся четвёртым, с исходным приводом, рулём и сетевым профилем', () => {
+  assert.equal(CAR_LIST[3], 'classic');
+  const car = new Car(new Road(5), 12, 0, 'classic');
+  assert.equal(car.kind, 'classic');
+  assert.equal(car.P, ND.CAR);
+  assert.equal(car.split, 0);
+  const { wheelClassic, wheel, classicRings } = ND.models.groups;
+  assert.notEqual(wheelClassic.v, wheel.v);
+  assert.ok(classicRings.t > 0);
+  const peer = new net.RemoteCar();
+  peer.setProfile('classic', 'green');
+  peer.push(net.unpackState(net.packState(null, { seq: 1, u: 12, brake: true })), 1000);
+  const state = peer.sample(1075);
+  assert.equal(state.car, 'classic');
+  assert.deepEqual(state.col, paintOf('classic', 'green'));
+  assert.ok(state.live && state.brake);
+});
+
+test('чужой или битый answer на трекере не блокирует комнату хоста', async () => {
+  const errs = [];
+  const room = new net.NetRoom({ error: m => errs.push(m) });
+  room.role = 'host'; room.code = 'HOST42'; room.status = 'waiting'; room.offerId = 'O-GOOD';
+  room.lastOffer = { type: 'offer', sdp: 'v=0' };
+  room.bus = { sendLocal() {}, publishOffer() {}, close() {} };
+  room.pc = { signalingState: 'have-local-offer', async setRemoteDescription() { throw new Error('bad sdp'); } };
+  // Чужой offerId игнорируется сразу
+  await room.onHostSignal({ t: 'answer', from: 'stranger-1', offerId: 'O-OTHER', sdp: { type: 'answer', sdp: 'v=0' } });
+  assert.equal(room.locked, false);
+  assert.equal(room.peerId, null);
+  // Ошибка setRemoteDescription откатывает блокировку и возвращает комнату в waiting
+  await room.onHostSignal({ t: 'answer', from: 'stranger-2', offerId: 'O-GOOD', sdp: { type: 'answer', sdp: 'v=0' } });
+  assert.equal(room.locked, false);
+  assert.equal(room.peerId, null);
+  assert.equal(room.status, 'waiting');
+  assert.equal(errs.length, 1);
+  room.close();
+});

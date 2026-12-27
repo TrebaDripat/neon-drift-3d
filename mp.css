@@ -1,0 +1,91 @@
+/* Сетевой заезд вдвоём: нативный dialog в приборном стиле игры, 4px сетка, один акцент --mint */
+#mp { border: 1px solid var(--line); border-radius: 12px; padding: 0; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); background: rgba(4, 9, 8, .94); color: var(--ink); font-variant-numeric: tabular-nums; overflow: auto; overscroll-behavior: contain; }
+#mp:not([open]) { display: none; }
+#mp::backdrop { background: rgba(2, 5, 5, .78); overflow: hidden; overscroll-behavior: contain; }
+.mp-wrap { padding: 24px 28px 28px; display: flex; flex-direction: column; gap: 20px; }
+.mp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.mp-head h1 { margin: 0; font-size: 28px; line-height: 1.15; font-weight: 600; font-stretch: 100%; letter-spacing: 0; }
+.mp-sub { margin: 6px 0 0; display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--dim); }
+.mp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+.mp-dot.wait { background: #f2b749; }
+.mp-dot.on { background: var(--mint); }
+.mp-ping { color: var(--ink); margin-left: 4px; }
+
+.mp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.mp-card { padding: 16px 20px; border: 1px solid var(--line); border-radius: 8px; background: rgba(224, 246, 233, .03); display: flex; flex-direction: column; gap: 12px; }
+.mp-card h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.25; }
+.mp-card h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
+.mp-card p { margin: 0; font-size: 14px; color: var(--dim); line-height: 1.45; }
+
+.mp-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mp-between { justify-content: space-between; }
+.mp-codebox { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.mp-code { font-size: 28px; font-weight: 600; letter-spacing: .12em; color: var(--mint); padding: 4px 0; }
+.mp-in { flex: 1 1 140px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 0, .42); color: var(--ink); font: inherit; text-transform: uppercase; letter-spacing: .08em; }
+.mp-in::placeholder { text-transform: none; letter-spacing: 0; color: var(--dim); }
+.mp-ta { width: 100%; min-height: 68px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 0, .42); color: var(--ink); font: 400 12px/1.35 ui-monospace, Consolas, monospace; resize: vertical; }
+
+.mp-btn { min-height: 40px; padding: 8px 14px; border-radius: 8px; background: rgba(224, 246, 233, .10); color: var(--ink); font-size: 15px; transition: background-color .15s, color .15s; }
+.mp-btn:hover:not(:disabled) { background: rgba(224, 246, 233, .18); }
+.mp-btn:disabled { opacity: .55; cursor: default; }
+.mp-btn[aria-pressed=true] { background: rgba(141, 255, 184, .18); color: var(--mint); }
+.mp-main { background: var(--mint); color: #04130b; font-weight: 600; }
+.mp-main:hover:not(:disabled) { background: #b6ffd2; }
+
+.mp-copy { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+.mp-tip { font-size: 13px; color: var(--mint); opacity: 0; transition: opacity .15s; }
+.mp-copy:has([data-copied]) .mp-tip { opacity: 1; }
+.mp-copy:has([data-failed]) .mp-tip { opacity: 1; color: var(--hot); }
+
+.mp-warn { margin: 0; padding: 10px 14px; border-radius: 8px; background: rgba(255, 106, 69, .14); color: #ffb39f; font-size: 14px; }
+.mp-manual { border-top: 1px solid var(--line); padding-top: 12px; }
+.mp-manual summary { cursor: pointer; font-size: 14px; color: var(--dim); padding: 4px 0; }
+.mp-manual summary:hover { color: var(--ink); }
+.mp-manual[open] summary { margin-bottom: 12px; color: var(--ink); }
+
+.mp-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.mp-slot { padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: rgba(224, 246, 233, .03); display: flex; flex-direction: column; gap: 4px; }
+.mp-role { font-size: 13px; color: var(--dim); }
+.mp-slot strong { font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.mp-sw { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .35); flex: none; }
+.mp-state { font-size: 14px; color: var(--mint); }
+
+.mp-tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.mp-chip { text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(224, 246, 233, .04); transition: border-color .15s, background-color .15s; }
+.mp-chip:hover:not(:disabled) { border-color: rgba(224, 246, 233, .45); }
+.mp-chip[aria-pressed=true] { border-color: var(--mint); background: rgba(141, 255, 184, .12); }
+.mp-chip:disabled { opacity: .75; cursor: default; }
+.mp-chip b { display: block; font-size: 15px; line-height: 1.25; }
+.mp-chip small { display: block; font-size: 13px; color: var(--dim); margin-top: 2px; }
+.mp-acts { display: flex; flex-wrap: wrap; gap: 12px; }
+
+/* Плашка напарника в HUD во время сетевого заезда */
+#peerHud { position: absolute; right: 32px; top: 64px; padding: 8px 12px; border-radius: 8px; background: rgba(4, 9, 8, .76); border: 1px solid var(--line); text-align: right; text-shadow: none; font-size: 14px; line-height: 1.35; }
+#peerHud b { display: block; font-size: 16px; color: var(--mint); }
+#peerHud small { display: block; color: var(--dim); }
+
+/* Выбор машины в меню */
+.garage { display: flex; flex-direction: column; gap: 8px; max-width: 832px; }
+.garage-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.cars { display: flex; flex-wrap: wrap; gap: 8px; }
+.cars button { min-height: 40px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: rgba(4, 9, 8, .55); font-size: 15px; transition: border-color .15s, background-color .15s, color .15s; }
+.cars button:hover { border-color: rgba(224, 246, 233, .5); }
+.cars button[aria-pressed=true] { border-color: var(--mint); background: rgba(141, 255, 184, .16); color: var(--mint); }
+.paints { display: flex; align-items: center; gap: 8px; }
+.paints button { width: 24px; height: 24px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .28); padding: 0; transition: transform .15s, border-color .15s; }
+.paints button:hover { border-color: var(--ink); }
+.paints button[aria-pressed=true] { border-color: var(--mint); transform: scale(1.16); }
+.car-meta { margin: 0; font-size: 14px; color: var(--dim); line-height: 1.45; }
+.car-meta b { display: block; color: var(--ink); font-weight: 500; }
+
+@media (max-width: 720px) {
+  .mp-wrap { padding: 16px; gap: 16px; }
+  .mp-grid, .mp-slots, .mp-tracks { grid-template-columns: 1fr; }
+  #peerHud { right: 16px; top: 52px; font-size: 13px; }
+}
+@media (pointer: coarse) {
+  #peerHud { top: 96px; right: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-btn, .mp-tip, .mp-chip, .cars button, .paints button { transition: none; }
+}

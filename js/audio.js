@@ -4,6 +4,7 @@
 (() => {
 const ND = globalThis.ND, { clamp, lerp, smooth, rng, vnoise, TAU } = ND;
 const hz = n => 440 * Math.pow(2, (n - 69) / 12), CAP = 40, AHEAD = .2;
+const MOTOR = { bmw: { k: 1, lp: 1, turbo: 0, whine: 0 }, merc: { k: .87, lp: .90, turbo: .28, whine: .55 }, vw: { k: 1.18, lp: 1.16, turbo: .92, whine: .15 } };
 const TRACKS = {
   district: { title: 'Мокрый неон', chords: [[38, 53, 57, 62], [34, 53, 58, 62], [41, 53, 57, 60], [36, 52, 55, 60]], arp: [0, 1, 2, 3, 2, 1, 2, 3], lead: [74, 0, 72, 69, 0, 65, 67, 0] },
   tunnel: { title: 'Под городом', chords: [[38, 50, 57, 62], [38, 50, 58, 62], [38, 50, 55, 62], [38, 50, 57, 61]], arp: [0, 3, 0, 2, 0, 3, 1, 2], lead: [62, 0, 0, 65, 0, 0, 64, 0] },
@@ -208,6 +209,7 @@ class Sound {
     this.eng = [1150, 2300, 3800, 5400, 7000].map(q => { const r = sr * 120 / Math.round(sr * 120 / q), o = { r }; for (const k of ['on', 'off']) { const s = o[k + 'S'] = x.createBufferSource(); s.buffer = this.engineLoop(r, k === 'on'); s.loop = true; s.playbackRate.value = 900 / r; o[k] = G(0, this.engD); s.connect(o[k]); } return o; });
     { const t = x.currentTime + .02; for (const e of this.eng) for (const s of [e.onS, e.offS]) s.start(t); } // все петли идут в одной фазе: пуск общий, и скорость с первого мига соответствует одним оборотам. Иначе соседние складываются как попало, на стыке пропадает до 4 дБ
     this.intake = layer(this.grp.engine, 'bandpass', 620, .7); { const a = x.createWaveShaper(), c = new Float32Array(1025); for (let i = 0; i < 1025; i++) c[i] = Math.min(1, Math.abs(i / 512 - 1) * 1.5) ** 1.5; a.curve = c; this.engD.connect(a); this.intK = G(0); a.connect(this.intK).connect(this.intake.g.gain); }
+    this.turbo = layer(this.grp.engine, 'bandpass', 4200, 16); this.whineF = filt(x, this.grp.engine, 'bandpass', 900, 3); this.whineG = G(0, this.whineF); this.whine = x.createOscillator(); this.whine.type = 'square'; this.whine.connect(this.whineG); this.whine.start(); this.boost = 0;
     this.rack(x, G, hall); this.link(); this.timer = setInterval(() => this.schedule(), 40); this.timer.unref?.();
   }
   link() { const r = this.rd || null; if (this.linked === r) return; this.linked = r; this.fm.disconnect(); if (r) r.attach(this.ctx, { fm: this.fm, out: this.music, air: () => this.title() }); else this.fm.connect(this.bare); }
@@ -248,9 +250,12 @@ class Sound {
     // Мотор. Передача слышна провалом: по полю shift или по резкому падению оборотов под газом
     const shift = st.shift > 0 || (gas > .15 && W.rpm - turn > 420 && !st.air); if (shift && n > this.cut + .12) { this.cut = n + .13; if (L) this.clunk(n); } const gap = n < this.cut;
     if (gas > .6 && turn > 4300) W.hot = true; else if (W.hot && gas < .14) { W.hot = false; if (L && !gap && Math.random() < .75) this.pops(n, turn); } else if (turn < 3400) W.hot = false; W.rpm = turn; this.flare = lerp(this.flare, st.air ? 1 : 0, Math.min(1, dt * (st.air ? 5 : 12)));
-    const rpm = clamp(turn * (1 + .09 * this.flare * gas), 600, 9000), load = gap ? 0 : smooth(.02, .75, gas) * (1 - .45 * this.flare), lr = Math.log(rpm), A = this.eng, last = A.length - 1;
+    const M = (typeof st.motor === 'string' && Object.hasOwn(MOTOR, st.motor) ? MOTOR[st.motor] : MOTOR.bmw), rev = clamp(turn * (1 + .09 * this.flare * gas), 600, 9000), rpm = rev * M.k, load = gap ? 0 : smooth(.02, .75, gas) * (1 - .45 * this.flare), lr = Math.log(rpm), A = this.eng, last = A.length - 1;
     A.forEach((e, i) => { const a = Math.log(e.r), g = lr <= a ? (i ? smooth(Math.log(A[i - 1].r), a, lr) : 1) : i < last ? 1 - smooth(a, Math.log(A[i + 1].r), lr) : 1; to(e.on.gain, g * load, .035); to(e.off.gain, g * (1 - load) * .9, .035); to(e.onS.playbackRate, rpm / e.r, .02); to(e.offS.playbackRate, rpm / e.r, .02); });
-    const top = rpm > 6820 && gas > .5, lim = top && Math.sin(n * 92) > .1 ? .45 : 1; to(this.engD.gain, .8 + 1.7 * load, .05); to(this.engG.gain, L * lim * (gap ? .034 : .060 + .054 * load + .022 * rpm / 7000), gap || top ? .014 : .05); to(this.engLP.frequency, gap ? 520 : 480 + load * 2300 + rpm * .26, gap ? .02 : .06); to(this.intK.gain, L * load * smooth(1500, 6200, rpm) * .30); to(this.intake.b.frequency, 380 + rpm * .085); // top: у красной черты отсечка дробит звук
+    const top = rev > 6820 && gas > .5, lim = top && Math.sin(n * 92) > .1 ? .45 : 1; to(this.engD.gain, .8 + 1.7 * load, .05); to(this.engG.gain, L * lim * (gap ? .034 : .060 + .054 * load + .022 * rpm / 7000), gap || top ? .014 : .05); to(this.engLP.frequency, gap ? 520 : (480 + load * 2300 + rpm * .26) * M.lp, gap ? .02 : .06); to(this.intK.gain, L * load * smooth(1500, 6200, rpm) * .30); to(this.intake.b.frequency, (380 + rpm * .085) * M.lp);
+    const psi = this.boost; this.boost = lerp(psi, M.turbo * load * smooth(2300, 4600, turn), Math.min(1, dt * (load ? 2.4 : 14))); to(this.turbo.g.gain, L * this.boost ** 1.5 * .30, .05); to(this.turbo.b.frequency, 2400 + 4300 * this.boost, .06);
+    if (L && psi > .5 && this.boost < psi * .8 && this.may('blow', .5)) this.hiss(n, .16, .10 * psi, 'bandpass', 3100, this.grp.engine);
+    to(this.whineG.gain, L * M.whine * smooth(2, 16, sp) * (.35 + .65 * load) * .010); to(this.whine.frequency, 60 + sp * 34); to(this.whineF.frequency, 200 + sp * 62);
 
     // Шины: доли покрытий перетекают друг в друга, поэтому колея, лёд и снег не щёлкают на стыках. В воздухе тихо
     const S = {}, k = Math.min(1, dt * 14); for (const q in SURF) { const w = this.w[q] = lerp(this.w[q] ?? (q === kind ? 1 : 0), q === kind ? 1 : 0, k); for (const p in SURF[q]) S[p] = (S[p] || 0) + SURF[q][p] * w; } this.ground = lerp(this.ground, st.air ? 0 : 1, Math.min(1, dt * (st.air ? 30 : 18))); const Z = L * this.ground, mv = smooth(.4, 5, sp), soft = 1 + .35 * loose;
@@ -331,6 +336,7 @@ class Sound {
   beep(go) { if (this.ctx) this.voice('square', go ? 880 : 440, this.ctx.currentTime, go ? .5 : .16, .07, this.master, { cut: 2400 }); }
   thump() { if (this.ctx) this.hiss(this.ctx.currentTime, .12, .035, 'lowpass', 260, this.grp.world); }
   whoosh(side) { if (this.ctx) this.hiss(this.ctx.currentTime, .42, .42, 'bandpass', 1500, this.grp.world, 1.1, { a: .07, glide: 380, pan: side * .8 }); }
+  peerHorn(dist, pan = 0) { if (!this.ctx || !Number.isFinite(dist) || dist < 0 || dist > 180 || !this.may('phorn', .35)) return; const t = this.ctx.currentTime, g = .22 / (1 + dist * .045), p = Number.isFinite(pan) ? clamp(pan, -.85, .85) : 0; for (const f of [392, 494]) this.voice('sawtooth', f, t, .28, g, this.grp.world, { cut: 1400, a: .015, pan: p }); }
 }
 Object.assign(ND, { Sound, TRACKS, STATIONS });
 })();

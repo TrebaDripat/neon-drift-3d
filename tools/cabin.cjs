@@ -3,7 +3,7 @@
 const S = require('./sdf.cjs');
 const { H, min, max, abs, cos, sin, PI, clamp, lerp, smooth, smin, smax, rng, rr, ext, V, frame, toWorld, matrix, node, box, cap, ball, ell, slab, disc, ring, chain, at, flipX, U, SU, SUB, INT, bump } = S;
 const CX = .36, MIR = .72; // MIR − x даёт правую сторону
-const MAT = { vinyl: 0, hard: 1, gloss: 2, leather: 3, glove: 4, rib: 5, nylon: 6, cloth: 7, trim: 8, rubber: 9, metal: 10, paint: 11, card: 12, seam: 13, lens: 14, denim: 15 };
+const MAT = { vinyl: 0, hard: 1, gloss: 2, leather: 3, glove: 4, rib: 5, nylon: 6, cloth: 7, trim: 8, rubber: 9, metal: 10, paint: 11, card: 12, seam: 13, lens: 14, denim: 15, walnut: 16, sport: 17, enamel: 18 };
 const sub = (F, p, yaw = 0, pitch = 0, roll = 0) => { const f = frame([0, 0, 0], yaw, pitch, roll), m = a => V.add(V.add(V.mul(F.X, a[0]), V.mul(F.Y, a[1])), V.mul(F.Z, a[2])); return { o: toWorld(F, p), X: m(f.X), Y: m(f.Y), Z: m(f.Z) }; };
 const parts = [], add = (group, name, mat, n, h, tol = .0004, o = {}) => parts.push({ group, name, mat: MAT[mat], n, h, tol, ...o });
 const panels = {}, panel = (name, F, c, w, h) => { panels[name] = { m: matrix(F).map((v, i) => i > 11 && i < 15 ? toWorld(F, c)[i - 12] : v), w, h }; };
@@ -70,14 +70,15 @@ const niche = node((x, y, z) => max(rr(x, y + .2145, .2055, .0940, .050), -.722 
 }
 
 /* ── Щиток приборов ── */
-const DF = frame([0, -.2185, -.7030], 0, .15);
+// Верх наклонённого щитка должен оставаться перед задней стенкой ниши (z = −.7085).
+const DF = frame([0, -.2185, -.6910], 0, .15);
 {
   const outer = (x, y) => smax(rr(x, y + .213, .216, .108, .066), (y + .105 + .030 * (x / .2) ** 2) * .95, .03), hole = (x, y) => rr(x, y + .2145, .1930, .0815, .046);
   const hood = node((x, y, z) => { const s = 1 - .50 * max(0, -.66 - z), a = ext(outer(x / s, (y + .32) / s - .32) * s, z + .752, .132, .010), lip = y > -.30 ? H(outer(x, y) + .0085, z + .6215) - .0098 : 1; const k = 1 + .30 * (z + .706), c = max(hole(x / k, (y + .2145) / k - .2145) * k, -.7085 - z); return smax(smin(a, lip, .008), -c, .006); }, [-.224, -.322, -.885, .224, -.10, -.610]);
   add('static', 'козырёк', 'vinyl', hood, .0034, .0004);
   add('static', 'плата', 'rubber', slab(DF, (x, y) => rr(x, y, .200, .092, .02), [.2, .092], -.010, -.0015, .001), .0060, .0006);
-  add('static', 'ободки', 'metal', U([-.0660, .0660].map(x => ring(sub(DF, [x, .002, 0]), .0534, .0013, -.001, .0052, .0008)), [-.1510, .1510].map(x => ring(sub(DF, [x, -.012, 0]), .0270, .0011, -.001, .0042, .0007))), .0011, .00012, { maxLen: .012 });
-  add('static', 'кнопки сброса', 'gloss', U([-.1510, .1510].map(x => disc(sub(DF, [x, .038, 0]), .0036, -.001, .0100, .0010))), .0010, .0001);
+  add('classicRings', 'ободки', 'metal', U([-.0660, .0660].map(x => ring(sub(DF, [x, .002, 0]), .0534, .0013, -.001, .0052, .0008)), [-.1510, .1510].map(x => ring(sub(DF, [x, -.012, 0]), .0270, .0011, -.001, .0042, .0007))), .0011, .00012, { maxLen: .012 });
+  add('static', 'кнопки сброса', 'gloss', U([-.169, .169].map(x => disc(sub(DF, [x, .035, 0]), .0036, -.001, .0100, .0010))), .0010, .0001);
   panel('dials', DF, [0, 0, .0004], .392, .168);
 }
 
@@ -148,23 +149,60 @@ const hoodY = (x, z) => { const q = clamp((-z - 1.04) / .98, 0, 1.2), t = abs(x 
 add('outer', 'капот', 'paint', SUB(.002, node((x, y, z) => { const t = (x - CX) / .8; let d = abs(y - hoodY(x, z) + .012) - .012; return smax(smax(d * .95, -(z + 2.03 - .07 * t * t), .03), z + 1.06, .01); }, [-.42, -.42, -2.04, 1.14, -.24, -1.05]), ...[-1, 1].map(s => box([CX + s * .17, -.268, -1.20], [.055, .02, .010], .006))), .0100, .0007, { maxLen: .09 });
 add('outer', 'жабо', 'rubber', U(node((x, y, z) => max(abs(y + .262 - (z + 1.03) * .25) - .008, abs(z + 1.02) - .05, abs(x - CX) - .76), [-.42, -.30, -1.07, 1.14, -.23, -.97]), Array.from({ length: 40 }, (_, i) => box([-.34 + i * .036, -.252, -1.03], [.011, .003, .022], .002))), .0055, .0006, { maxLen: .09 });
 
-/* ── Руль ── */
-{
+/* ── Рули. Одинаковый радиус в точках хвата, чтобы ладони оставались на коже. ── */
+for (const group of ['wheel', 'wheelMerc', 'wheelVw', 'wheelClassic']) {
+  const merc = group === 'wheelMerc', vw = group === 'wheelVw';
   const leather = node((x, y, z) => {
     const r = H(x, y), a = Math.atan2(y, x), g = Math.exp(-(((abs(abs(a) - PI / 2) - 1.02) / .20) ** 2)) * (y > 0 ? 1 : .35), back = smooth(.002, -.010, z);
-    const rim = H((r - RIM) * (1 - .06 * g), z * .97) - (.0157 + .0024 * g + .0006 * back * cos(a * 36));
+    const radius = vw ? smax(r, .021 - y, .019) : r;
+    const rim = H((radius - RIM) * (1 - .06 * g), z * .97) - ((merc ? .0140 : vw ? .0167 : .0157) + .0024 * g + .0006 * back * cos(a * 36));
     const s = abs(x), zc = -.026 + .025 * smooth(.055, .165, s), side = smax(rr(y + .006, z - zc, lerp(.0270, .0125, smooth(.05, .155, s)), .0080, .0065), max(.045 - s, s - .180), .004);
+    if (merc) {
+      // Две параллельные пары спиц, сужающиеся к ободу.
+      const t = smooth(.068, .170, s), a = y - lerp(.014, .007, t), b = y + lerp(.038, .081, t);
+      const pair = rr(min(abs(a), abs(b)), z - zc, lerp(.019, .013, t), .010, .007);
+      return smin(rim, max(pair, .052 - s, s - .176), .008);
+    }
     const q = -y, zd = -.026 + .025 * smooth(.055, .165, q), down = smax(rr(x, z - zd, lerp(.0300, .0190, smooth(.05, .155, q)), .0080, .0065), max(.045 - q, q - .180), .004);
+    if (vw) {
+      const fork = rr(s - .048 + .18 * q, z - zd, .011, .009, .006);
+      return smin(rim, min(side, max(fork, .031 - q, q - .162)), .009);
+    }
     return smin(rim, min(side, down), .012);
   }, [-.204, -.204, -.040, .204, .204, .020]);
-  add('wheel', 'обод', 'leather', leather, .0026, .00028, { maxLen: .024 });
-  const shape = (x, y) => smin(rr(x, y - .004, .0700, .0400, .030), rr(x, y + .040, .0390, .0360, .022), .045), top = (x, y) => .004 + .0085 * (1 - (x * x + y * y) / .0064);
-  add('wheel', 'ступица', 'vinyl', SUB(.0012, node((x, y, z) => smax(smax(shape(x, y), z - top(x, y), .016), -(z + .050), .006), [-.076, -.084, -.050, .076, .050, .016]), node((x, y, z) => H(shape(x, y) + .0115, z - top(x, y) + .0008) - .0014, [-.070, -.080, -.03, .070, .046, .016]), node((x, y, z) => max(abs(H(x, y) - .0240) - .0008, abs(z - top(x, y)) - .003), [-.025, -.025, 0, .025, .025, .018])), .0019, .00022);
-  const zt = top(0, 0) - .0006, poly = [[23, 0], [-17, -16], [-11, -5], [-7, 0], [-11, 5], [-17, 16]].map(([a, b]) => [b * .00062, a * .00062 - .0022]);
-  const F = { o: [0, 0, zt], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
-  add('wheel', 'эмблема', 'metal', U(ring(F, .0212, .0013, -.002, .0022, .0007), slab(F, polygon(poly), [.013, .015], -.002, .0020, .0005)), .0009, .0001, { maxLen: .010 });
-  add('wheel', 'поле эмблемы', 'gloss', disc(F, .0208, -.002, .0008, .0004), .0020, .0002);
-  add('wheel', 'втулка', 'hard', node((x, y, z) => ext(H(x, y) - .036, z + .068, .022, .006), [-.036, -.036, -.092, .036, .036, -.045]), .0034, .0004);
+  add(group, 'обод', merc ? 'walnut' : vw ? 'sport' : 'leather', leather, .0026, .00028, { maxLen: .024 });
+  if (group === 'wheelClassic') {
+    const shape = (x, y) => smin(rr(x, y - .004, .0700, .0400, .030), rr(x, y + .040, .0390, .0360, .022), .045), top = (x, y) => .004 + .0085 * (1 - (x * x + y * y) / .0064);
+    add(group, 'ступица', 'vinyl', SUB(.0012, node((x, y, z) => smax(smax(shape(x, y), z - top(x, y), .016), -(z + .050), .006), [-.076, -.084, -.050, .076, .050, .016]), node((x, y, z) => H(shape(x, y) + .0115, z - top(x, y) + .0008) - .0014, [-.070, -.080, -.03, .070, .046, .016]), node((x, y, z) => max(abs(H(x, y) - .0240) - .0008, abs(z - top(x, y)) - .003), [-.025, -.025, 0, .025, .025, .018])), .0019, .00022);
+    const zt = top(0, 0) - .0006, poly = [[23, 0], [-17, -16], [-11, -5], [-7, 0], [-11, 5], [-17, 16]].map(([a, b]) => [b * .00062, a * .00062 - .0022]);
+    const F = { o: [0, 0, zt], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+    add(group, 'эмблема', 'metal', U(ring(F, .0212, .0013, -.002, .0022, .0007), slab(F, polygon(poly), [.013, .015], -.002, .0020, .0005)), .0009, .0001, { maxLen: .010 });
+    add(group, 'поле эмблемы', 'gloss', disc(F, .0208, -.002, .0008, .0004), .0020, .0002);
+    add(group, 'втулка', 'hard', node((x, y, z) => ext(H(x, y) - .036, z + .068, .022, .006), [-.036, -.036, -.092, .036, .036, -.045]), .0034, .0004);
+    continue;
+  }
+  const shape = merc ? (x, y) => rr(x, y + .012, .094 + y * .12, .052, .020)
+    : vw ? (x, y) => H(x, y + .003) - .062
+    : (x, y) => smin(rr(x, y - .004, .070, .040, .030), rr(x, y + .040, .039, .036, .022), .045);
+  const top = (x, y) => .0125 - (x * x + y * y) * (merc ? .72 : 1.33);
+  const hub = node((x, y, z) => {
+    const edge = shape(x, y), face = z - top(x, y);
+    const pad = smax(smax(edge, face, .016), -(z + .050), .006);
+    const seam = H(edge + .0115, face + .0008) - .0014;
+    return smax(pad, -seam, .0012);
+  }, [-.101, -.084, -.050, .101, .061, .016]);
+  add(group, 'ступица', merc ? 'trim' : 'vinyl', hub, .0019, .00022);
+  const F = frame([0, 0, .012]), badge = [ring(F, .0212, .0013, -.002, .0022, .0007)];
+  if (merc) {
+    for (const a of [0, 2 * PI / 3, -2 * PI / 3])
+      badge.push(slab(sub(F, [0, 0, 0], 0, 0, a), polygon([[-.0027, -.0015], [.0027, -.0015], [0, .021]]), [.003, .022], 0, .0028, .0004));
+  } else if (vw) {
+    const bars = [[[-9, 18], [0, 1], [9, 18]], [[-18, 9], [-7, -18], [0, -4], [7, -18], [18, 9]]];
+    for (const bar of bars) badge.push(chain(bar.map(([x, y]) => [x * .001, y * .001, .014]), .0017));
+  } else badge.push(ring(F, .0145, .0007, -.001, .002, .0004));
+  add(group, 'эмблема', 'metal', U(badge), .0008, .0001, { maxLen: .010 });
+  add(group, 'поле эмблемы', merc || vw ? 'gloss' : 'enamel', disc(F, .0208, -.002, .001, .0004), .0015, .0002);
+  add(group, 'втулка', 'hard', node((x, y, z) => ext(H(x, y) - .036, z + .068, .022, .006), [-.036, -.036, -.092, .036, .036, -.045]), .0034, .0004);
 }
 function polygon(P) { return (x, y) => { let d = 1e9, s = 1; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [ax, ay] = P[i], [bx, by] = P[j], ex = bx - ax, ey = by - ay, wx = x - ax, wy = y - ay, t = clamp((wx * ex + wy * ey) / (ex * ex + ey * ey), 0, 1); d = min(d, (wx - ex * t) ** 2 + (wy - ey * t) ** 2); const a = y >= ay, b = y < by, c = ex * wy > ey * wx; if ((a && b && c) || (!a && !b && !c)) s = -s; } return s * Math.sqrt(d); }; }
 

@@ -2,12 +2,12 @@
 // Уличные модели: седан, фургон, прохожие. Метры, y = 0 на асфальте, −z вперёд.
 const S = require('./sdf.cjs');
 const { H, min, max, abs, cos, sin, PI, clamp, lerp, smooth, smin, smax, rr, ext, frame, node, box, cap, ball, ell, slab, disc, ring, at, flipX, U, SU, SUB, INT } = S;
-// 0 краска, 1 стекло, 2 резина, 3 диск, 4 задний фонарь, 5 фара, 6 чёрный пластик, 7 хром, 8 номер, 9 поворотник; люди: 10 куртка, 11 штаны, 12 кожа, 13 зонт, 14 обувь
-const MAT = { paint: 0, glass: 1, rubber: 2, rim: 3, tail: 4, head: 5, black: 6, chrome: 7, plate: 8, amber: 9, coat: 10, pants: 11, skin: 12, umbrella: 13, shoe: 14 };
+// 0 краска, 1 стекло, 2 резина, 3 диск, 4 задний фонарь, 5 фара, 6 чёрный пластик, 7 хром, 8 номер, 9 поворотник; люди: 10 куртка, 11 штаны, 12 кожа, 13 зонт, 14 обувь; 15 задний ход, 16 тормозной диск, 17 суппорт, 18 фактурный пластик, 19 решётка, 20 полированная полка, 22 полоса GTI
+const MAT = { paint: 0, glass: 1, rubber: 2, rim: 3, tail: 4, head: 5, black: 6, chrome: 7, plate: 8, amber: 9, coat: 10, pants: 11, skin: 12, umbrella: 13, shoe: 14, reverse: 15, brake: 16, caliper: 17, trim: 18, grille: 19, rim_lip: 20, gti_stripe: 22 };
 const parts = [], add = (group, name, mat, n, h, tol, o = {}) => parts.push({ group, name, mat: MAT[mat], n, h, tol, ...o });
 const mir = n => U(n, flipX(n, 0)), I = { o: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
-const wheelSet = (group, R, w, x, zs) => {
-  const F = z => frame([x, R, z], -PI / 2), tire = z => slab(F(z), (a, b) => abs(H(a, b) - (R + .195) / 2) - (R - .195) / 2, [R, R], -w, w * .02, .028), rim = z => U(slab(F(z), (a, b) => abs(H(a, b) - .188) - .014, [.203, .203], -w * .9, -.004, .006), slab(F(z), (a, b) => { const r = H(a, b), t = Math.atan2(b, a), k = PI / 5, q = ((t % (2 * k)) + 2 * k) % (2 * k) - k; return max(abs(r * sin(q)) - lerp(.030, .017, clamp(r / .19, 0, 1)), r - .186, .02 - r); }, [.19, .19], -.050, -.022, .005), disc(F(z), .040, -.056, -.012, .006));
+const wheelSet = (group, R, w, x, zs, spokes = 5) => {
+  const F = z => frame([x, R, z], -PI / 2), tire = z => slab(F(z), (a, b) => abs(H(a, b) - (R + .195) / 2) - (R - .195) / 2, [R, R], -w, w * .02, .028), rim = z => U(slab(F(z), (a, b) => abs(H(a, b) - .188) - .014, [.203, .203], -w * .9, -.004, .006), slab(F(z), (a, b) => { const r = H(a, b), t = Math.atan2(b, a), k = PI / spokes, q = ((t % (2 * k)) + 2 * k) % (2 * k) - k; return max(abs(r * sin(q)) - lerp(.030, .017, clamp(r / .19, 0, 1)), r - .186, .02 - r); }, [.19, .19], -.050, -.022, .005), disc(F(z), .040, -.056, -.012, .006));
   add(group, 'шины', 'rubber', U(zs.map(z => mir(tire(z)))), .0170, .0040, { maxLen: .3 }); add(group, 'диски', 'rim', U(zs.map(z => mir(rim(z)))), .0105, .0034, { maxLen: .2 });
 };
 

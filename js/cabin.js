@@ -47,8 +47,15 @@ const ICON = {
 };
 const icon = (x, name, px, py, s, col, lw = .15, glow = 6) => { x.save(); x.translate(px, py); x.scale(s, s); x.strokeStyle = x.fillStyle = col; x.lineWidth = lw; x.lineJoin = 'round'; x.lineCap = 'round'; x.shadowColor = col; x.shadowBlur = glow; ICON[name](x); x.restore(); };
 
+// Четыре тройки (центр X, центр Y вверх, радиус) и линейный RGB стрелок.
+// Щиток и FS_PANEL используют одни координаты, в порядке sc.dials.
+const clusters = {
+  bmw:  [-.065, .006, .055,  .065, .006, .055,  -.151, -.008, .026, .151, -.008, .026,  1, .085, .018],
+  merc: [    0, .006, .061,  .111, .000, .046,  -.102,  .023, .024, -.102, -.029, .024,  1, .41, .032],
+  vw:   [ .092, .006, .058, -.092, .006, .058,      0,  .032, .025,     0, -.023, .025,  1, .025, .008]
+};
 const SWEEP = 2.3;
-function dials() {
+function classicDials() {
   const p = M.panels.dials, { c, x } = board(p.w, p.h, 2048 / p.w), at = (i, n) => -SWEEP + 2 * SWEEP * i / n;
   const face = (cx, cy, r) => { const g = x.createRadialGradient(cx, cy, r * .1, cx, cy, r); g.addColorStop(0, '#040706'); g.addColorStop(.66, '#07110d'); g.addColorStop(.88, '#0c2219'); g.addColorStop(1, '#040907'); x.fillStyle = g; x.beginPath(); x.arc(cx, cy, r, 0, TAU); x.fill(); };
   const big = (cx, n, sub, half, lab, red) => {
@@ -62,6 +69,43 @@ function dials() {
   const odo = (cy, t, col) => { const w = .0042, n = t.length; for (let i = 0; i < n; i++) { const X = -.066 + (i - (n - 1) / 2) * w; x.fillStyle = '#0b1210'; x.fillRect(X - w * .46, cy - .0031, w * .92, .0062); text(x, t[i], X, cy, .0052, i === n - 1 && n < 6 ? '#ffb09a' : col, { w: 500 }); } }; odo(.0205, '104728', PALE); odo(.0285, '0326', PALE);
   text(x, 'ND', .066, .0225, .0062, MINT, { w: 700 }); text(x, 'двигатель 3,0', .066, .0290, .0034, DIM);
   for (const [cx, ic, red] of [[-.151, 'eng', -.8], [.151, 'oil', .82]]) { const cy = .012, r = .0265, A = 1.25; face(cx, cy, r); if (red > 0) arc(x, cx, cy, r * .86, -A + 2 * A * red, A, .0022, '#d63a1c'); else arc(x, cx, cy, r * .86, -A, -A + 2 * A * .22, .0022, '#d63a1c'); for (let i = 0; i <= 8; i++) tick(x, cx, cy, -A + 2 * A * i / 8, r * (i % 4 ? .82 : .72), r * .93, i % 4 ? .0004 : .0009, i % 4 ? MINT : PALE); icon(x, ic, cx, cy + .0125, .0048, MINT, .17, 4); }
+  return c;
+}
+function dials(th = ND.CARS.bmw) {
+  if (th.id === 'classic') return classicDials();
+  const p = M.panels.dials, { c, x } = board(p.w, p.h, 2048 / p.w);
+  const { id, dash, dim, pale } = th, layout = clusters[id], merc = id === 'merc', vw = id === 'vw';
+  const angle = u => -2.3 + 4.6 * u, hot = '#ff4325';
+  for (let j = 0; j < 4; j++) {
+    const cx = layout[j * 3], cy = -layout[j * 3 + 1], r = layout[j * 3 + 2];
+    const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, '#08090b'); g.addColorStop(.68, vw ? '#091431' : '#11100e');
+    g.addColorStop(.88, vw ? '#123376' : merc ? '#252117' : '#361808'); g.addColorStop(1, '#050609');
+    x.fillStyle = g; x.beginPath(); x.arc(cx, cy, r, 0, TAU); x.fill();
+    if (j > 1) {
+      const a = j === 2 ? -1.25 : .8;
+      arc(x, cx, cy, r * .86, a, a + .45, .0022, hot);
+      for (let i = 0; i <= 8; i++) tick(x, cx, cy, -1.25 + 2.5 * i / 8, r * (i % 4 ? .82 : .68), r * .93, i % 4 ? .0006 : .0012, i % 4 ? dash : pale);
+      icon(x, j === 2 ? 'eng' : 'oil', cx, cy + r * .47, .0054, dash, .19, 4);
+      continue;
+    }
+    const rpm = j === 1, n = rpm ? 8 : 13, sub = rpm ? (merc ? 5 : 10) : 4;
+    const red = rpm ? th.red / 8000 : 2;
+    arc(x, cx, cy, r * .95, angle(0), angle(1), vw ? .0016 : .0006, vw ? dash : dim);
+    if (rpm) arc(x, cx, cy, r * .88, angle(red), angle(1) + .02, r * .11, hot);
+    for (let i = 0; i <= n * sub; i++) {
+      const u = i / (n * sub), a = angle(u), major = i % sub === 0, half = (i * 2) % sub === 0;
+      const color = u >= red ? '#ffb491' : merc ? pale : dash;
+      tick(x, cx, cy, a, r * (major ? .78 : half ? .83 : .88), r * .94, major ? (vw ? .0024 : .0017) : half ? .001 : .00055, color);
+      if (!major || (!rpm && !merc && (i / sub) % 2)) continue;
+      const value = i / sub * (rpm ? 1 : 20);
+      text(x, value, cx + Math.sin(a) * r * .64, cy - Math.cos(a) * r * .64, r * (merc && !rpm ? .126 : .175),
+        u >= red ? hot : id === 'bmw' ? '#ffb060' : pale, { w: merc ? 500 : 700, glow: 6 });
+    }
+    if (vw) arc(x, cx, cy, r * .47, angle(0), angle(1), .0007, dim);
+    text(x, rpm ? '×1000' : 'км/ч', cx, cy - r * .34, .0062, dash);
+    text(x, rpm ? th.engine : th.badge, cx, cy + r * .50, rpm ? .0060 : .0088, vw && !rpm ? hot : dash, { w: 700, glow: 5 });
+  }
   return c;
 }
 const LAMPS = [['turn', '#7dffb0'], ['high', '#5aa2ff'], ['bat', '#ff4326'], ['oil', '#ff4326'], ['eng', AMBER], ['brake', '#ff3a20'], ['slip', AMBER], ['turn', '#7dffb0']];
@@ -146,5 +190,5 @@ function through(L, p) {
   const q = (1.35 - p[2]) / (d[2] || 1e-6); if (q > 0 && q < 1) { const y = p[1] + d[1] * q, x = p[0] + d[0] * q; if (y > -.12 && y < .24 && x > -.25 && x < .95) return .35; } return 0;
 }
 const enters = L => PROBES.reduce((s, p) => s + through(L, p), 0) / PROBES.length; // доля точек салона, куда свет из L попадает через стекло
-ND.cabin = { decode, blockerMesh, detail, dials, lamps, sheet, Screen, Charm, pose, enters, hit, TARGETS, geo: G, panels: M.panels };
+ND.cabin = { decode, blockerMesh, detail, dials, clusters, lamps, sheet, Screen, Charm, pose, enters, hit, TARGETS, geo: G, panels: M.panels };
 })();

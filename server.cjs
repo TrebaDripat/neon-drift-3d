@@ -2,7 +2,7 @@
 // Локальный сервер только для этого компьютера. Отдаёт лишь перечисленные файлы игры.
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path');
 const PORT = 4322, TYPE = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
-const FILES = new Set(['index.html', 'style.css', 'rally.css', 'radio.css', ...['core', 'road', 'stage', 'car', 'shaders', 'snow-shaders', 'trees', 'world', 'tracks', 'snow', 'dust', 'facades', 'models', 'cabin-shaders', 'cabin', 'head', 'relief', 'render', 'audio', 'radio', 'radio-ui', 'rally', 'rally-ui', 'voice', 'input', 'game'].map(n => `js/${n}.js`)]);
+const FILES = new Set(['index.html', 'style.css', 'rally.css', 'radio.css', 'mp.css', ...['core', 'road', 'stage', 'car', 'shaders', 'snow-shaders', 'trees', 'world', 'tracks', 'snow', 'dust', 'facades', 'models', 'cabin-shaders', 'cabin', 'head', 'relief', 'render', 'audio', 'radio', 'radio-ui', 'rally', 'rally-ui', 'net', 'mp-ui', 'voice', 'input', 'game'].map(n => `js/${n}.js`)]);
 http.createServer((req, res) => {
   const name = req.url.split('?')[0].slice(1) || 'index.html';
   if (!FILES.has(name)) { res.writeHead(404); return res.end('Not found'); }

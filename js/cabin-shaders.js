@@ -34,7 +34,7 @@ precision mediump float; void main(){}`;
 const FS_CAB = HEAD + WIN + `
 in vec3 vP,vN,vL,vLN; in float vA; in vec4 vV; flat in int vM; out vec4 o;
 uniform sampler2DArray uDet; uniform sampler2DArrayShadow uSM; uniform sampler2D uNoise,uSoft; uniform mat4 uSV[3],uScr; uniform mat3 uNM;
-uniform vec4 uLP[3]; uniform vec3 uLC[3],uEye,uDash,uRadio; uniform float uKind,uStudio,uOut,uT,uWet;
+uniform vec4 uLP[3]; uniform vec3 uLC[3],uEye,uDash,uRadio,uPaint,uStitch; uniform float uClassic,uKind,uStudio,uOut,uT,uWet;
 const vec2 PD[12]=vec2[](vec2(-.326,-.406),vec2(-.840,-.074),vec2(-.696,.457),vec2(-.203,.621),vec2(.962,-.195),vec2(.473,-.480),vec2(.519,.767),vec2(.185,-.893),vec2(.507,.064),vec2(.896,.412),vec2(-.322,-.933),vec2(-.050,.080));
 vec4 tri(int l,float s,vec3 n){ // наклон и высота фактуры с трёх сторон
   vec3 w=pow(abs(n),vec3(5.)); w/=w.x+w.y+w.z; vec4 a=texture(uDet,vec3(vL.zy*s,l)),b=texture(uDet,vec3(vL.xz*s,l)),c=texture(uDet,vec3(vL.xy*s,l));
@@ -61,18 +61,53 @@ void main(){
   else if(m==8){ alb=vec3(.0330,.0325,.0325); rough=.62; sc=22.; k=.5; }
   else if(m==9){ alb=vec3(.0070); rough=.66; spec=.7; k=.10; }
   else if(m==10){ alb=vec3(0.); F0=vec3(.50,.51,.53)*(.8+.3*g.r); rough=.30; k=.05; }
-  else if(m==11){ alb=vec3(.0035,.0085,.0095); rough=.10; }
+  else if(m==11){ alb=uPaint*.075; rough=.10; }
   else if(m==12){ alb=vec3(.070,.260,.160)*(.8+.4*g.r); rough=.78; spec=.5; k=.2; wrap=.3; }
   else if(m==13){ alb=vec3(.360,.088,.044); rough=.75; k=.3; sc=60.; }
   else if(m==14){ alb=vec3(.20,.19,.17); rough=.25; }
   else { alb=vec3(.0125,.0160,.0235)*(.7+.6*g.r); rough=.88; spec=.4; l=2; sc=36.; k=.8; cav=.6; wrap=.15; sheen=.2; }
 
-  if(uKind>.5&&uKind<1.5&&m==3){ // оплётка: шов внутри обода, стежки через край
+  if(uClassic>.5&&uKind>.5&&uKind<1.5&&m==3){ // оплётка: шов внутри обода, стежки через край
     float r=length(vL.xy); if(r>.150){ float ps=atan(vL.z,r-${f(G.rim)})-2.30,w=(ps<-3.14159?ps+6.28318:ps)*.0157,s=atan(vL.y,vL.x)*${f(G.rim)}/.0062; float y=abs(fract(s+abs(w)*105.)-.5)*.0062; float th=smoothstep(.00075,.00035,y)*smoothstep(.0040,.0034,abs(w)); alb=mix(alb*(1.-.75*smoothstep(.0011,.0003,abs(w))),vec3(.30,.33,.29),th); rough=mix(rough,.8,th); k*=1.-th; }
     else if(abs(vL.x)>.05&&r<.158){ float y=abs(vL.y+.006),h=mix(.0270,.0125,smoothstep(.05,.155,abs(vL.x)))-.0042; if(vL.z>-.03&&abs(vL.y)<.05){ float th=smoothstep(.0007,.0003,abs(y-h))*step(.24,fract(vL.x/.0060)); alb=mix(alb,vec3(.26,.29,.25),th*.8); } }
+  } else if(uClassic<.5&&uKind>.5&&uKind<1.5){
+    float r=length(vL.xy),ax=abs(vL.x);
+    if(m==18){ // эмалевые сектора под лаком
+      alb=r>.0145?vec3(.005):vL.x*vL.y<0.?vec3(.012,.22,.63):vec3(.86,.87,.84);
+      rough=.17; spec=1.; k=0.; cav=0.; wrap=0.; sheen=0.;
+    }
+    if(m==3||m==16||m==17){
+      float a=atan(vL.y,vL.x),ps=atan(vL.z,r-${f(G.rim)});
+      if(m!=3){ alb=vec3(.018,.016,.015); rough=.44; spec=1.; l=0; k=.48; sc=21.; cav=.4; wrap=0.; sheen=0.; }
+      if(m==16&&abs(vL.y)>.114&&r>.158){ // лакированное дерево над и под хватом
+        float vein=sin(1550.*r+5.*sin(17.*a)+g.r*9.);
+        alb=mix(vec3(.07,.016,.006),vec3(.39,.124,.035),.35+.23*vein+.36*g.g);
+        rough=.19; spec=1.4; k=.035; cav=0.;
+        if(abs(vL.y)<.117)alb=vec3(.01);
+      }else if(r>.150&&!(m==17&&vL.y<-.148)){
+        float w=(ps-2.30< -3.14159?ps+3.98318:ps-2.30)*.0157;
+        float s=a*${f(G.rim)}/.0062,y=abs(fract(s+abs(w)*105.)-.5)*.0062;
+        float th=(1.-smoothstep(.00035,.00094,y))*(1.-smoothstep(.0034,.004,abs(w)));
+        alb=mix(alb*(.25+.75*smoothstep(.0003,.0011,abs(w))),uStitch*.57,th);
+        rough=mix(rough,.8,th); k*=1.-th;
+        if(m==17&&ax>.123){ // перфорация на боковых хватах
+          vec2 uv=vec2(a*.1835,ps*.0167)/.0047; uv.x+=.5*floor(uv.y);
+          float hole=1.-smoothstep(.12,.27,length(fract(uv)-.5));
+          alb*=1.-.9*hole; spec*=1.-hole;
+        }
+        if(vL.y>.15&&ax<.009){ // метка прямого положения на спортивном ободе
+          alb=m==17?vec3(.72,.014,.009):vL.x<-.003?vec3(.034,.36,.66):vL.x<.003?vec3(.02,.065,.30):vec3(.72,.018,.015);
+          rough=.52; k=.2;
+        }
+      }else if(m!=16&&ax>.05&&abs(vL.y)<.05&&vL.z>-.03){
+        float y=abs(vL.y+.006),h=mix(.027,.0125,smoothstep(.05,.155,ax))-.0042;
+        float th=(1.-smoothstep(.0003,.0008,abs(y-h)))*step(.24,fract(vL.x/.006));
+        alb=mix(alb,uStitch*.45,th);
+      }
+    }
   }
   if(uKind<.5&&m==0){ // двойная прошивка вдоль торпедо
-    float w=(vL.x-.36)/.8; w*=w; float q=vL.z+.664-.036*w*w; if(vL.y>-.185&&abs(q)<.011&&vL.z<-.55){ float th=smoothstep(.0008,.0003,abs(abs(q)-.0062))*smoothstep(.12,.22,fract(vL.x/.0072))*smoothstep(.88,.78,fract(vL.x/.0072)); alb=mix(alb,vec3(.26,.29,.25),th); k*=1.-th; rough=mix(rough,.8,th); }
+    float w=(vL.x-.36)/.8; w*=w; float q=vL.z+.664-.036*w*w; if(vL.y>-.185&&abs(q)<.011&&vL.z<-.55){ float th=smoothstep(.0008,.0003,abs(abs(q)-.0062))*smoothstep(.12,.22,fract(vL.x/.0072))*smoothstep(.88,.78,fract(vL.x/.0072)); alb=mix(alb,uStitch*.30,th); k*=1.-th; rough=mix(rough,.8,th); }
     float sd=length(vec2(vL.z+.56,vL.y+.655)); if(sd<.072&&vL.y<-.55){ vec2 c=fract(vec2(vL.z,vL.y)/.0058)-.5; float h=smoothstep(.34,.26,length(c))*smoothstep(.072,.069,sd); alb*=1.-.92*h; spec*=1.-h; }
   }
   if(m==6){ float rip=max(smoothstep(.06,.02,abs(fract(vL.z/.0085)-.5)),smoothstep(.10,.04,abs(fract(atan(vL.y,vL.x)*7.)-.5))); alb*=1.+.22*rip; }
@@ -83,6 +118,11 @@ void main(){
   float nv=sat(dot(N,V)),vis=sat((vV.x+vV.y+vV.z+vV.w)*2.4);
   vec3 amb=vV.x*uE[0]+vV.y*uE[1]+vV.z*uE[2]+vV.w*uE[3],Fr=F0+(max(vec3(1.-rough),F0)-F0)*pow(1.-nv,5.); if(uOut>.5)amb=uE[0]*(.5+.5*N.y)+(uE[1]+uE[2])*.25;
   vec3 c=alb*amb*vA*(1.+sheen*pow(1.-nv,2.)*2.),R=reflect(-V,N);
+  if(uClassic<.5&&uKind>.5&&uKind<1.5){ // рассеянный свет от потолка и сиденья на лицевой стороне руля
+    vec3 bounce=min(uE[0],vec3(1.2))*.14+uE[3]*.28+uDash*.036;
+    float fromAbove=.38+.62*sat(dot(N,vec3(-.38,.68,.62)));
+    c+=bounce*fromAbove*vA*(alb+F0*(m==10?1.6:.34));
+  }
   if(uOut>.5){ vec4 q=uScr*vec4(R,0.); vec2 s=q.xy/max(q.w,1e-4)*.5+.5; float in1=q.w>0.?smoothstep(-.02,.06,s.x)*smoothstep(1.02,.94,s.x)*smoothstep(-.02,.06,s.y)*smoothstep(1.02,.90,s.y):0.; c+=Fr*spec*mix(uE[0]*.6,textureLod(uSoft,clamp(s,.01,.99),0.).rgb,in1)*(1.-rough*.7)*vA; }
   else c+=windows(vP,R,rough)*Fr*spec*vis*vA*(1.-rough*.45);
   for(int i=0;i<3;i++){ if(uLP[i].w<=0.)continue; vec3 L=uLP[i].xyz-vP; float d2=dot(L,L); L/=sqrt(d2); float nl2=dot(normalize(vN),L); if(nl2<-wrap)continue; float s=uOut>.5?1.:shadow(i,vP,normalize(vN),sat(nl2)); if(s>0.)c+=uLC[i]/d2*s*lit(N,V,L,alb,max(rough,.16),F0,spec,wrap)*mix(vA,1.,.45); }
@@ -97,17 +137,45 @@ const VS_PANEL = `#version 300 es
 uniform mat4 uVP,uM; uniform vec2 uSize; out vec2 vQ; out vec3 vP; void main(){ vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1); vQ=q; vec4 p=uM*vec4((q-.5)*uSize,0.,1.); vP=p.xyz; gl_Position=uVP*p; }`;
 const FS_PANEL = HEAD + WIN + `
 in vec2 vQ; in vec3 vP; out vec4 o; uniform sampler2D uTex,uLampT; uniform int uMode; uniform vec4 uVal,uCrop,uUV; uniform vec2 uSize; uniform vec3 uEye; uniform mat4 uM; uniform float uGain,uLamp[8],uDim,uT,uRound,uBeads;
+uniform vec3 uCluster[5]; // координаты и радиусы из cabin.js, затем RGB стрелок
 void hand(inout vec3 c,vec2 p,float a,float L,float w){ // стрелка с тенью и колпачком
   vec2 d=vec2(sin(a),cos(a)); float t=dot(p,d),s=dot(p,vec2(d.y,-d.x)),e=.00022; vec2 q=p-vec2(.0011,-.0014); float t2=dot(q,d),s2=abs(dot(q,vec2(d.y,-d.x))); c*=1.-.55*smoothstep(w*1.6,w*.4,s2)*step(-.010,t2)*step(t2,L);
   float W=mix(w,w*.42,sat(t/L)),b=smoothstep(W+e,W-e,abs(s))*smoothstep(-.0105,-.0100,t)*smoothstep(L+e,L-e,t); c=mix(c,vec3(1.,.13,.035)*(1.25+.5*smoothstep(W,0.,abs(s))),b); c+=vec3(1.,.13,.035)*.10*exp(-abs(s)*900.)*step(0.,t)*step(t,L); }
 void cap(inout vec3 c,vec2 p,float r){ float l=length(p); c=mix(c,vec3(.0045)+vec3(.02)*smoothstep(r*.8,r,l)*sat(p.y/r),smoothstep(r+.0002,r-.0002,l)); }
+void instrument(inout vec3 c,vec2 p,float a,float r,vec3 view){
+  float radius=length(p);
+  if(radius>r+.003)return;
+  // Стрелки вынесены над циферблатом на 3 мм, стекло с фаской лежит перед ними.
+  float edge=radius-r,bevel=1.-smoothstep(.0006,.0018,abs(edge));
+  vec2 radial=p/max(radius,.00001);
+  float light=sat(dot(radial,vec2(-.42,.91))*clamp(edge/.0006,-1.,1.));
+  c=mix(c,vec3(.012,.014,.017)+vec3(.25,.24,.23)*light*light,bevel);
+  p+=view.xy*(.003/max(view.z,.45));
+  vec2 d=vec2(sin(a),cos(a)),n=vec2(d.y,-d.x);
+  float t=dot(p,d),s=dot(p,n),w=max(.00085,.027*r),L=.855*r,e=.00033;
+  vec2 q=p-vec2(.0011,-.0014);
+  c*=1.-.55*(1.-smoothstep(w*.4,w*1.6,abs(dot(q,n))))*step(-r*.22,dot(q,d))*step(dot(q,d),L);
+  float W=mix(w,w*.48,sat(t/L)),mask=(1.-smoothstep(W-e,W+e,abs(s)))*smoothstep(-.23*r,-.21*r,t)*(1.-smoothstep(L-e,L+e,t));
+  c=mix(c,uCluster[4]*(1.6-.4*smoothstep(0.,W,abs(s))),mask);
+  c+=uCluster[4]*.13*exp(-abs(s)*780.)*step(0.,t)*step(t,L);
+  float cap=.145*r,l=length(p);
+  c=mix(c,vec3(.005)+vec3(.08)*smoothstep(cap*.68,cap,l)*sat(p.y/cap),1.-smoothstep(cap-e,cap+e,l));
+}
 void main(){
   vec3 V=normalize(uEye-vP),N=normalize(uM[2].xyz); vec2 t=mix(uUV.xy,uUV.zw,vec2(vQ.x,1.-vQ.y)),p=(vQ-.5)*uSize;
-  if(uMode==0){
+  if(uMode==5){
     vec3 c=texture(uTex,t).rgb; c=c*c*1.15;
     hand(c,p-vec2(-.066,.002),uVal.x,.0455,.00115); hand(c,p-vec2(.066,.002),uVal.y,.0455,.00115); hand(c,p-vec2(-.151,-.012),uVal.z,.0205,.00075); hand(c,p-vec2(.151,-.012),uVal.w,.0205,.00075);
     cap(c,p-vec2(-.066,.002),.0088); cap(c,p-vec2(.066,.002),.0088); cap(c,p-vec2(-.151,-.012),.0044); cap(c,p-vec2(.151,-.012),.0044);
     vec2 q=vec2((p.x+.0820)/.0205,(p.y+.0755)/.0110); if(q.x>0.&&q.x<8.&&q.y>0.&&q.y<1.){ int i=int(q.x); vec3 k=texture(uLampT,vec2(q.x/8.,1.-q.y)).rgb; c+=k*k*(.010+2.4*uLamp[i]); }
+    c*=uDim; o=vec4(c*uGain+windows(vP,reflect(-V,N),.05)*.045,1.);
+  } else if(uMode==0){
+    vec3 c=texture(uTex,t).rgb; c=c*c*1.15;
+    vec3 view=V*mat3(uM);
+    for(int i=0;i<4;i++)instrument(c,p-uCluster[i].xy,uVal[i],uCluster[i].z,view);
+    // Две группы ламп по сторонам от ступицы. Порядок как в LAMPS.
+    vec2 q=vec2((p.x-(p.x<0.?-.142:.074))/.017,(p.y+.065)/.011);
+    if(q.x>0.&&q.x<4.&&q.y>0.&&q.y<1.){ if(p.x>0.)q.x+=4.; int i=int(q.x); vec3 k=texture(uLampT,vec2(q.x/8.,1.-q.y)).rgb; c+=k*k*(.010+2.4*uLamp[i]); }
     c*=uDim; o=vec4(c*uGain+windows(vP,reflect(-V,N),.05)*.045,1.);
   } else if(uMode==1){ vec3 c=texture(uTex,t).rgb; o=vec4(c*c*uGain*uDim+windows(vP,reflect(-V,N),.05)*.05,1.); }
   else if(uMode==3){ vec3 c=texture(uTex,t).rgb; o=vec4(c*c*uGain*uDim,0.); }
