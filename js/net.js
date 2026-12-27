@@ -4,9 +4,9 @@
 const ND = globalThis.ND, { clamp, lerp } = ND;
 const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', PREFIX = 'ND1:';
 const MQTT_RELAYS = [
-  'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
-  'wss://test.mosquitto.org:8081'
+  'wss://test.mosquitto.org:8081',
+  'wss://broker.emqx.io:8084/mqtt'
 ];
 const WT_TRACKERS = [
   'wss://tracker.openwebtorrent.com',
@@ -49,11 +49,11 @@ function decodeSignal(str) {
 }
 
 // Упаковка телеметрии в 48 байт (12 Float32): порядок, время, место, курс, скорости, дистанция, корпус, флаги огней и скольжения
-function packState(buf, st) {
+function packState(buf, st, seq) {
   const a = buf instanceof Float32Array ? buf : new Float32Array(12);
   const skid = Math.min(15, Math.max(0, Math.round((st.skid || 0) * 15)));
   const flags = (st.brake ? 1 : 0) | (st.high ? 2 : 0) | (st.rev ? 4 : 0) | (st.hazard ? 8 : 0) | (st.wrecked ? 16 : 0) | (st.air ? 32 : 0) | (skid << 6);
-  a[0] = st.seq || 0; a[1] = st.t || 0; a[2] = st.x || 0; a[3] = st.y || 0; a[4] = st.z || 0;
+  a[0] = seq ?? st.seq ?? 0; a[1] = st.t || 0; a[2] = st.x || 0; a[3] = st.y || 0; a[4] = st.z || 0;
   a[5] = st.h || 0; a[6] = st.u || 0; a[7] = st.v || 0; a[8] = st.r || 0; a[9] = st.s || 0; a[10] = st.hull ?? 100; a[11] = flags;
   return a;
 }
@@ -77,7 +77,7 @@ function unpackState(raw) {
 class RemoteCar {
   constructor() { this.reset(); }
   reset() {
-    this.hist = []; this.seq = -1; this.lastAt = 0; this.car = 'bmw'; this.paint = 'blue'; this.col = ND.paintOf ? ND.paintOf('bmw', 'blue') : [.10, .28, .64];
+    this.hist = []; this.seq = -1; this.lastAt = 0; this.delay = 75; this.car = 'bmw'; this.paint = 'blue'; this.col = ND.paintOf ? ND.paintOf('bmw', 'blue') : [.10, .28, .64];
     this.state = { live: false, x: 0, y: 0, z: 0, h: 0, u: 0, v: 0, r: 0, s: 0, hull: 100, brake: false, high: false, rev: false, hazard: false, wrecked: false, air: false, skid: 0, car: 'bmw', col: this.col };
   }
   setProfile(car, paint) {
@@ -97,7 +97,7 @@ class RemoteCar {
   sample(now) {
     const H = this.hist, o = this.state;
     if (!H.length || now - this.lastAt > 4500) { o.live = false; return o; }
-    const target = now - 75;
+    const target = now - this.delay;
     let i = H.length - 1;
     while (i > 0 && H[i - 1].at > target) i--;
     if (i === 0 && H[0].at > target) {
@@ -139,8 +139,9 @@ function mqttPkt(hdr, parts) {
 }
 const mqttConnect = cid => mqttPkt(0x10, [mqttStr('MQTT'), new Uint8Array([4, 2, 0, 60]), mqttStr(cid)]);
 const mqttSub = topic => mqttPkt(0x82, [new Uint8Array([0, 1]), mqttStr(topic), new Uint8Array([0])]);
-const mqttPub = (topic, text) => mqttPkt(0x30, [mqttStr(topic), TE.encode(text)]);
-function mqttConsume(u) {
+const mqttPubBin = (topic, bytes) => mqttPkt(0x30, [mqttStr(topic), bytes]);
+const mqttPub = (topic, text) => mqttPubBin(topic, TE.encode(text));
+function mqttConsume(u, rawMode = false) {
   const pkts = [];
   let i = 0;
   while (i < u.length) {
@@ -165,7 +166,8 @@ function mqttConsume(u) {
       if (qos === 3) return { pkts, used: u.length, err: true };
       const tlen = (u[i] << 8) | u[i + 1], tEnd = i + 2 + tlen, p = tEnd + (qos > 0 ? 2 : 0);
       if (tEnd <= end && p <= end && !retain && end - p <= 24576) {
-        pkts.push({ type: 3, topic: TD.decode(u.subarray(i + 2, tEnd)), text: TD.decode(u.subarray(p, end)) });
+        const topic = TD.decode(u.subarray(i + 2, tEnd));
+        pkts.push(rawMode ? { type: 3, topic, bin: u.subarray(p, end) } : { type: 3, topic, text: TD.decode(u.subarray(p, end)) });
       }
     }
     i = end;
@@ -208,6 +210,7 @@ class SignalBus {
   get openCount() { let n = 0; for (const r of this.relays) if (r.state === 'open') n++; return n; }
   get wsReady() { return this.openCount > 0; }
   get wsFailed() { return this.warned; }
+  openMqttUrls() { const out = []; for (const r of this.relays) if (r.kind === 'mqtt' && r.state === 'open') out.push(r.url); return out; }
   emitWarn(on) {
     if (this.closed) return;
     if (on && !this.warned) {
@@ -387,19 +390,144 @@ class SignalBus {
   }
 }
 
+/* ── Запасной канал данных через WSS-MQTT (включается сам, если прямой WebRTC P2P зарезан строгим NAT/CGNAT) ── */
+const RELAY_READY = new Uint8Array([3]), RELAY_ACK = new Uint8Array([4]);
+class MqttDataLink {
+  constructor(url, pubTopic, subTopic, hooks = {}, WS = globalThis.WebSocket) {
+    this.url = url; this.pubTopic = pubTopic; this.subTopic = subTopic; this.hooks = hooks;
+    this.closed = false; this.subbed = false; this.ready = false; this.rx = null; this.missedPing = 0; this.ackCount = 0;
+    this.pingT = null; this.readyT = null; this.ws = null;
+    this.rxState = new Uint8Array(48);
+    // Предварительно собираем неизменный PUBLISH-кадр для 49-байтной телеметрии (Zero-GC в цикле гонки)
+    this.txPkt = mqttPubBin(pubTopic, new Uint8Array(49));
+    this.txOff = this.txPkt.length - 49;
+    this.txPkt[this.txOff] = 1;
+    this.stateInterval = /emqx/i.test(url) ? 100 : 55;
+    if (typeof WS !== 'function') { this.fail(); return; }
+    let ws;
+    try { ws = this.ws = new WS(url, 'mqtt'); } catch { this.fail(); return; }
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      if (this.closed || this.ws !== ws) { try { ws.close(); } catch {} return; }
+      try { ws.send(mqttConnect('ndD' + randCode(14))); } catch { this.fail(); }
+    };
+    ws.onmessage = e => {
+      if (this.closed || this.ws !== ws) return;
+      const chunk = e.data instanceof ArrayBuffer ? new Uint8Array(e.data)
+        : ArrayBuffer.isView(e.data) ? new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength) : null;
+      if (!chunk || !chunk.length) return;
+      let u = chunk;
+      if (this.rx && this.rx.length) {
+        if (this.rx.length + chunk.length > 36864) { this.fail(); return; }
+        u = new Uint8Array(this.rx.length + chunk.length);
+        u.set(this.rx, 0); u.set(chunk, this.rx.length);
+      }
+      const res = mqttConsume(u, true);
+      if (res.err) { this.fail(); return; }
+      this.rx = res.used < u.length ? u.slice(res.used) : null;
+      for (const pkt of res.pkts) {
+        if (this.closed || this.ws !== ws) break;
+        if (pkt.type === 2) {
+          if (pkt.rc === 0) { try { ws.send(mqttSub(this.subTopic)); } catch { this.fail(); break; } }
+          else { this.fail(); break; }
+        } else if (pkt.type === 9) {
+          if (pkt.rc === 0x80) { this.fail(); break; }
+          this.subbed = true; this.missedPing = 0;
+          clearInterval(this.pingT);
+          this.pingT = setInterval(() => {
+            if (this.closed || this.ws !== ws || ws.readyState !== 1) return;
+            if (++this.missedPing > 2) { this.fail(); return; }
+            try { ws.send(MQTT_PING); } catch { this.fail(); }
+          }, 25000);
+          if (!this.ready) {
+            const probe = () => { if (!this.closed && this.ws === ws && ws.readyState === 1 && !this.ready) try { ws.send(mqttPubBin(this.pubTopic, RELAY_READY)); } catch { this.fail(); } };
+            probe();
+            if (!this.closed && !this.ready && this.ws === ws) {
+              clearInterval(this.readyT);
+              this.readyT = setInterval(probe, 350);
+            }
+          }
+        } else if (pkt.type === 13) {
+          this.missedPing = 0;
+        } else if (pkt.type === 3 && pkt.topic === this.subTopic) {
+          const b = pkt.bin;
+          if (!b || !b.length) continue;
+          // По MQTT 3.1.1 PUBLISH на подписку может прийти до SUBACK: фиксируем subbed=true, чтобы onReady() смог отправить hello/cfg
+          if (!this.subbed) this.subbed = true;
+          const tag = b[0];
+          if ((tag === 3 || tag === 4) && b.length === 1) {
+            if (tag === 3 && this.ackCount < 4 && ws.readyState === 1) {
+              this.ackCount++;
+              try { ws.send(mqttPubBin(this.pubTopic, RELAY_ACK)); } catch { /* ignore */ }
+            }
+            this.markReady();
+          } else if (tag === 1 && b.length === 49) {
+            this.markReady();
+            if (this.closed) break;
+            this.rxState.set(b.subarray(1, 49));
+            this.hooks.onState?.(this.rxState.buffer);
+          } else if (tag === 2 && b.length > 1 && b.length <= 8193) {
+            const text = TD.decode(b.subarray(1));
+            // Пакет bye до готовности не должен переводить канал в ready и убивать P2P
+            if (!this.ready) {
+              try { const parsed = JSON.parse(text); if (!parsed || parsed.t === 'bye') continue; } catch { continue; }
+              this.markReady();
+              if (this.closed) break;
+            }
+            this.hooks.onCtrl?.(text);
+          }
+        }
+      }
+    };
+    ws.onerror = () => this.fail();
+    ws.onclose = () => this.fail();
+  }
+  markReady() {
+    if (this.ready || this.closed) return;
+    this.ready = true; clearInterval(this.readyT); this.readyT = null;
+    this.hooks.onReady?.();
+  }
+  sendCtrl(jsonStr) {
+    if (this.closed || !this.subbed || this.ws?.readyState !== 1) return false;
+    const tb = TE.encode(jsonStr);
+    if (tb.length > 8192) return false;
+    const frame = new Uint8Array(1 + tb.length); frame[0] = 2; frame.set(tb, 1);
+    try { this.ws.send(mqttPubBin(this.pubTopic, frame)); return true; } catch { return false; }
+  }
+  sendStateBytes(bytes48) {
+    if (this.closed || !this.subbed || this.ws?.readyState !== 1) return false;
+    this.txPkt.set(bytes48, this.txOff + 1);
+    try { this.ws.send(this.txPkt); return true; } catch { return false; }
+  }
+  sendBye() { this.sendCtrl('{"t":"bye"}'); }
+  fail() {
+    if (this.closed) return;
+    this.close();
+    this.hooks.onClose?.();
+  }
+  close() {
+    clearInterval(this.pingT); clearInterval(this.readyT); this.pingT = this.readyT = null;
+    if (this.closed) return;
+    this.closed = true; this.subbed = false; this.ready = false; this.rx = null;
+    if (this.ws) { const old = this.ws; this.ws = null; old.onopen = old.onmessage = old.onerror = old.onclose = null; try { old.close(); } catch { /* ignore */ } }
+  }
+}
+
 /* ── Комната строго на 2 игроков (хост + 1 гость) ── */
 class NetRoom {
   constructor(hooks = {}) {
-    this.hooks = hooks; this.selfId = uid('H'); this.peer = new RemoteCar(); this.tx = new Float32Array(12); this.gen = 0;
+    this.hooks = hooks; this.selfId = uid('H'); this.peer = new RemoteCar(); this.tx = new Float32Array(12); this.txBytes = new Uint8Array(this.tx.buffer); this.gen = 0;
     this.resetVars();
   }
   resetVars() {
     this.role = null; this.code = ''; this.status = 'idle'; this.peerId = null; this.locked = false; this.answering = false; this.ansSent = false; this.offerId = '';
-    this.pc = null; this.ctrl = null; this.stateCh = null; this.bus = null; this.seq = 0; this.rtt = 0;
-    this.pingT = null; this.retryT = null; this.joinT = null; this.lockT = null; this.sendAt = 0; this.lastOffer = null; this.iceQ = []; this.localIce = [];
+    this.pc = null; this.ctrl = null; this.stateCh = null; this.bus = null; this.relay = null; this.viaRelay = false; this.relaySid = ''; this.relayUrl = ''; this.badRelays = new Set();
+    this.seq = 0; this.rtt = 0; this.lastRxAt = 0;
+    this.pingT = null; this.retryT = null; this.joinT = null; this.lockT = null; this.p2pT = null; this.relayRetryT = null; this.relayWatchT = null;
+    this.sendAt = 0; this.lastOffer = null; this.iceQ = []; this.localIce = [];
     this.peer.reset();
   }
-  get connected() { return this.status === 'connected' && this.ctrl?.readyState === 'open'; }
+  get connected() { return this.status === 'connected' && (this.viaRelay ? !!this.relay?.ready : this.ctrl?.readyState === 'open'); }
   emit(ev, data) { this.hooks[ev]?.(data); }
   setStatus(st, note) { this.status = st; this.emit('status', { status: st, note, code: this.code, role: this.role, rtt: this.rtt }); }
 
@@ -433,12 +561,22 @@ class NetRoom {
         this.bus?.sendLocal({ t: 'ice', to: this.peerId, cand });
       }
     };
+    const onFail = () => {
+      if (this.pc !== pc || this.viaRelay) return;
+      if (this.status === 'connected') { this.disconnect('Напарник отключился'); return; }
+      if (this.bus && this.peerId) { this.startRelayFallback(); return; }
+      if (!this.relay) {
+        this.emit('error', 'Не удалось установить прямое P2P-соединение (строгий NAT или мобильная сеть). Попробуйте Wi-Fi или сменить сеть');
+        this.disconnect('Связь не установилась');
+      }
+    };
+    pc.oniceconnectionstatechange = () => { if (this.pc === pc && pc.iceConnectionState === 'failed') onFail(); };
     pc.onconnectionstatechange = () => {
       if (this.pc !== pc) return;
       const s = pc.connectionState;
-      if (s === 'connected') this.onOpen();
-      else if (s === 'failed') { this.emit('error', 'Не удалось установить прямое P2P-соединение (строгий NAT или мобильная сеть). Попробуйте Wi-Fi или сменить сеть'); this.disconnect('Связь не установилась'); }
-      else if (s === 'disconnected' || s === 'closed') { if (this.status === 'connected') this.disconnect('Напарник отключился'); }
+      if (s === 'connected') this.onOpen(false);
+      else if (s === 'failed') onFail();
+      else if (s === 'disconnected' || s === 'closed') { if (this.status === 'connected' && !this.viaRelay) this.disconnect('Напарник отключился'); }
     };
     return pc;
   }
@@ -449,40 +587,168 @@ class NetRoom {
       try { await pc.addIceCandidate(c); } catch { /* устаревший кандидат */ }
     }
   }
+  handleCtrlText(raw) {
+    let m;
+    try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
+    if (m.t === 'bye') { if (this.status === 'connected') this.disconnect('Напарник вышел из комнаты'); return; }
+    this.lastRxAt = performance.now();
+    if (m.t === 'ping') { if (typeof m.ts === 'number' && Number.isFinite(m.ts)) this.sendCtrl({ t: 'pong', ts: m.ts }); return; }
+    if (m.t === 'pong') { if (typeof m.ts === 'number' && Number.isFinite(m.ts)) { this.rtt = clamp(Math.round(performance.now() - m.ts), 1, 9999); this.emit('rtt', this.rtt); } return; }
+    if (m.t === 'hello') this.peer.setProfile(m.car, m.paint);
+    this.emit('msg', m);
+  }
   bindChannels(ctrl, stateCh) {
     this.ctrl = ctrl; this.stateCh = stateCh;
     stateCh.binaryType = 'arraybuffer';
-    ctrl.onopen = () => { if (this.ctrl === ctrl) this.onOpen(); };
-    stateCh.onopen = () => { if (this.stateCh === stateCh) this.onOpen(); };
-    ctrl.onclose = () => { if (this.ctrl === ctrl && this.status === 'connected') this.disconnect('Напарник вышел из комнаты'); };
-    ctrl.onmessage = e => {
-      if (this.ctrl !== ctrl) return;
-      let m;
-      try { m = JSON.parse(e.data); } catch { return; }
-      if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
-      if (m.t === 'ping') { if (typeof m.ts === 'number' && Number.isFinite(m.ts)) this.sendCtrl({ t: 'pong', ts: m.ts }); return; }
-      if (m.t === 'pong') { if (typeof m.ts === 'number' && Number.isFinite(m.ts)) { this.rtt = clamp(Math.round(performance.now() - m.ts), 1, 9999); this.emit('rtt', this.rtt); } return; }
-      if (m.t === 'hello') this.peer.setProfile(m.car, m.paint);
-      this.emit('msg', m);
-    };
+    ctrl.onopen = () => { if (this.ctrl === ctrl) this.onOpen(false); };
+    stateCh.onopen = () => { if (this.stateCh === stateCh) this.onOpen(false); };
+    ctrl.onclose = () => { if (this.ctrl === ctrl && this.status === 'connected' && !this.viaRelay) this.disconnect('Напарник вышел из комнаты'); };
+    ctrl.onmessage = e => { if (this.ctrl === ctrl) this.handleCtrlText(e.data); };
     stateCh.onmessage = e => {
       if (this.stateCh !== stateCh) return;
       const pkt = unpackState(e.data);
       if (pkt) this.peer.push(pkt, performance.now());
     };
-    if (ctrl.readyState === 'open') this.onOpen();
+    if (ctrl.readyState === 'open') this.onOpen(false);
   }
-  onOpen() {
-    if (this.ctrl?.readyState !== 'open' || this.status === 'connected') return;
+  closePC() {
+    if (this.ctrl) { this.ctrl.onopen = this.ctrl.onclose = this.ctrl.onmessage = null; try { this.ctrl.close(); } catch { /* ignore */ } this.ctrl = null; }
+    if (this.stateCh) { this.stateCh.onopen = this.stateCh.onclose = this.stateCh.onmessage = null; try { this.stateCh.close(); } catch { /* ignore */ } this.stateCh = null; }
+    if (this.pc) { this.pc.onicecandidate = this.pc.oniceconnectionstatechange = this.pc.onconnectionstatechange = this.pc.ondatachannel = null; try { this.pc.close(); } catch { /* ignore */ } this.pc = null; }
+  }
+  armP2pFallback(ms) {
+    clearTimeout(this.p2pT);
+    const gen = this.gen;
+    if (!this.bus || !this.peerId) return;
+    // Гость просит реле первым (5.0 с) со списком своих живых брокеров, хост ждёт 6.2 с
+    const delay = ms ?? (this.role === 'guest' ? 5000 : 6200);
+    this.p2pT = setTimeout(() => {
+      this.p2pT = null;
+      if (gen === this.gen && this.status !== 'connected' && !this.relay) this.startRelayFallback();
+    }, delay);
+    this.p2pT?.unref?.();
+  }
+  startRelayFallback(guestRelays = null) {
+    if (this.status === 'connected' || !this.bus || !this.peerId) return;
+    clearTimeout(this.p2pT); this.p2pT = null;
+    const gen = this.gen;
+    if (this.role === 'guest') {
+      if (this.relay || this.relayRetryT) return;
+      this.setStatus('connecting', 'Прямой P2P недоступен, включаем ретранслятор…');
+      let tries = 0;
+      const ask = () => {
+        if (gen !== this.gen || this.status === 'connected' || this.relay) { clearInterval(this.relayRetryT); this.relayRetryT = null; return; }
+        if (++tries > 6) {
+          clearInterval(this.relayRetryT); this.relayRetryT = null;
+          this.emit('error', 'Не удалось установить соединение (строгий NAT и недоступны ретрансляторы). Попробуйте Wi-Fi');
+          this.disconnect('Связь не установилась');
+          return;
+        }
+        const avail = (this.bus.openMqttUrls?.() || []).filter(u => !this.badRelays.has(u));
+        this.bus?.sendLocal({ t: 'relay_req', to: this.peerId, offerId: this.offerId, relays: avail });
+      };
+      ask();
+      if (gen === this.gen && this.status !== 'connected' && !this.relay && !this.relayRetryT) {
+        this.relayRetryT = setInterval(ask, 1200);
+      }
+      return;
+    }
+    if (this.role === 'host') {
+      clearTimeout(this.lockT); this.lockT = null;
+      clearInterval(this.retryT); this.retryT = null;
+      this.bus.clearOffer?.();
+      this.locked = true;
+      const hostOpen = (this.bus.openMqttUrls?.() || []).filter(u => !this.badRelays.has(u));
+      const gList = Array.isArray(guestRelays) ? guestRelays.filter(u => MQTT_RELAYS.includes(u) && !this.badRelays.has(u)) : [];
+      const gSet = new Set(gList);
+      // Если реле уже запущено и брокер подходит гостю (или список гостя пуст) — просто повторяем relay_go
+      if (this.relay && !this.relay.closed && this.relayUrl && this.relaySid && (!gSet.size || gSet.has(this.relayUrl))) {
+        this.bus.sendLocal({ t: 'relay_go', to: this.peerId, offerId: this.offerId, url: this.relayUrl, sid: this.relaySid });
+        return;
+      }
+      const url = MQTT_RELAYS.find(u => hostOpen.includes(u) && (!gSet.size || gSet.has(u)))
+        || hostOpen[0] || MQTT_RELAYS.find(u => gSet.has(u)) || null;
+      if (!url) {
+        this.emit('error', 'Не удалось установить соединение (строгий NAT и недоступны ретрансляторы). Попробуйте Wi-Fi');
+        this.disconnect('Связь не установилась');
+        return;
+      }
+      this.relayUrl = url; this.relaySid = randCode(12);
+      this.setStatus('connecting', 'Прямой P2P недоступен, включаем ретранслятор…');
+      // Закрываем WebRTC до старта реле — исключает split-transport гонку между P2P и реле
+      this.closePC();
+      this.openRelay(this.relayUrl, this.relaySid);
+      const sendGo = () => {
+        if (gen !== this.gen || this.status === 'connected' || !this.relay) { clearInterval(this.relayRetryT); this.relayRetryT = null; return; }
+        this.bus?.sendLocal({ t: 'relay_go', to: this.peerId, offerId: this.offerId, url: this.relayUrl, sid: this.relaySid });
+      };
+      sendGo();
+      clearInterval(this.relayRetryT); this.relayRetryT = null;
+      if (gen === this.gen && this.status !== 'connected' && this.relay) {
+        this.relayRetryT = setInterval(sendGo, 1200);
+      }
+    }
+  }
+  openRelay(url, sid) {
+    const gen = this.gen, isHost = this.role === 'host';
+    const base = 'nd3d/d/' + this.code + '/' + sid;
+    const pub = base + (isHost ? '/h' : '/g'), sub = base + (isHost ? '/g' : '/h');
+    this.closePC();
+    if (this.relay) { this.relay.close(); this.relay = null; }
+    clearTimeout(this.relayWatchT);
+    this.relayWatchT = setTimeout(() => {
+      this.relayWatchT = null;
+      if (gen === this.gen && this.status !== 'connected') {
+        this.emit('error', 'Не удалось соединиться через ретранслятор. Попробуйте другую сеть');
+        this.disconnect('Связь не установилась');
+      }
+    }, 9000);
+    this.relayWatchT?.unref?.();
+    const WS = this.bus?.WS ?? globalThis.WebSocket;
+    const link = this.relay = new MqttDataLink(url, pub, sub, {
+      onReady: () => { if (gen === this.gen && this.relay === link && this.status !== 'connected') this.onOpen(true); },
+      onCtrl: text => { if (gen === this.gen && this.relay === link) this.handleCtrlText(text); },
+      onState: buf => {
+        if (gen !== this.gen || this.relay !== link) return;
+        const pkt = unpackState(buf);
+        if (pkt) { const now = performance.now(); this.lastRxAt = now; this.peer.push(pkt, now); }
+      },
+      onClose: () => {
+        if (gen !== this.gen || this.relay !== link) return;
+        if (this.status === 'connected' && this.viaRelay) { this.disconnect('Связь через ретранслятор прервалась'); return; }
+        // Брокер упал до готовности: помечаем как недоступный и пробуем следующий из пула
+        this.badRelays.add(url);
+        this.relay = null; this.relayUrl = ''; this.relaySid = '';
+        clearInterval(this.relayRetryT); this.relayRetryT = null;
+        if (this.bus && this.peerId) this.startRelayFallback();
+      }
+    }, WS);
+  }
+  onOpen(viaRelay = false) {
+    if (this.status === 'connected') return;
+    if (viaRelay ? !this.relay?.ready : this.ctrl?.readyState !== 'open') return;
+    this.viaRelay = !!viaRelay;
+    this.peer.delay = viaRelay ? (this.relay?.stateInterval >= 90 ? 190 : 105) : 75;
+    this.lastRxAt = performance.now();
     clearInterval(this.retryT); this.retryT = null;
     clearTimeout(this.joinT); this.joinT = null;
     clearTimeout(this.lockT); this.lockT = null;
+    clearTimeout(this.p2pT); this.p2pT = null;
+    clearInterval(this.relayRetryT); this.relayRetryT = null;
+    clearTimeout(this.relayWatchT); this.relayWatchT = null;
     this.bus?.close(); this.bus = null;
+    if (viaRelay) this.closePC();
+    else if (this.relay) { this.relay.close(); this.relay = null; }
     this.emit('warn', '');
-    this.setStatus('connected', 'Напарник подключён');
+    this.setStatus('connected', viaRelay ? 'Напарник подключён (ретранслятор)' : 'Напарник подключён');
     clearInterval(this.pingT);
-    this.pingT = setInterval(() => { if (this.connected) this.sendCtrl({ t: 'ping', ts: performance.now() }); }, 2000);
-    this.emit('open', { role: this.role, code: this.code });
+    this.pingT = setInterval(() => {
+      if (!this.connected) return;
+      if (this.viaRelay && performance.now() - this.lastRxAt > 9000) { this.disconnect('Напарник отключился'); return; }
+      this.sendCtrl({ t: 'ping', ts: performance.now() });
+    }, 2000);
+    this.emit('open', { role: this.role, code: this.code, relay: this.viaRelay });
   }
 
   /* ── Автоматическое подключение по коду комнаты ── */
@@ -517,7 +783,7 @@ class NetRoom {
     const gen = this.gen;
     this.lockT = setTimeout(() => {
       this.lockT = null;
-      if (gen !== this.gen || this.connected || !this.locked) return;
+      if (gen !== this.gen || this.connected || this.relay || this.viaRelay || !this.locked) return;
       if (this.pc && this.pc.signalingState !== 'have-local-offer') return;
       this.locked = false; this.peerId = null; this.iceQ.length = 0;
       this.setStatus('waiting', 'Ждём второго игрока');
@@ -527,7 +793,7 @@ class NetRoom {
   async onHostSignal(m) {
     if (!m || this.role !== 'host') return;
     if (m.t === 'join') {
-      if (this.connected || this.answering || this.pc?.signalingState === 'stable') {
+      if (this.connected || this.relay || this.viaRelay || this.answering || this.pc?.signalingState === 'stable') {
         if (m.from !== this.peerId) this.bus?.sendLocal({ t: 'full', to: m.from });
         return;
       }
@@ -540,7 +806,7 @@ class NetRoom {
       }
       this.setStatus('connecting', 'Подключаем напарника…');
     } else if (m.t === 'answer') {
-      if (!validSdp(m.sdp, 'answer')) return;
+      if (this.relay || this.viaRelay || !validSdp(m.sdp, 'answer')) return;
       if (this.offerId && m.offerId !== this.offerId) return;
       if (this.locked && this.peerId && m.from !== this.peerId) { this.bus?.sendLocal({ t: 'full', to: m.from }); return; }
       const pc = this.pc, gen = this.gen;
@@ -551,11 +817,12 @@ class NetRoom {
       this.setStatus('connecting', 'Соединяемся с напарником…');
       try {
         await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp.sdp });
-        if (gen !== this.gen || this.pc !== pc) return;
+        if (gen !== this.gen || this.pc !== pc || this.relay) return;
         this.answering = false;
         await this.flushIce(pc);
+        if (gen === this.gen && this.status !== 'connected' && !this.relay) this.armP2pFallback();
       } catch (e) {
-        if (gen !== this.gen || this.pc !== pc) return;
+        if (gen !== this.gen || this.pc !== pc || this.relay) return;
         this.answering = false; this.locked = false; this.peerId = null; this.iceQ.length = 0;
         if (this.lastOffer) {
           this.setStatus('waiting', 'Ждём второго игрока');
@@ -564,6 +831,13 @@ class NetRoom {
         }
         this.emit('error', 'Не удалось принять ответ напарника');
       }
+    } else if (m.t === 'relay_req') {
+      if (this.connected) return;
+      if (this.offerId && m.offerId !== this.offerId) return;
+      // Если гость получил offer через WebTorrent, а его answer потерялся — принимаем его peerId
+      if (!this.peerId && !this.locked) { this.locked = true; this.peerId = m.from; }
+      if (m.from !== this.peerId) return;
+      this.startRelayFallback(m.relays);
     } else if (m.t === 'ice' && m.from === this.peerId && validCand(m.cand)) {
       if (this.pc?.remoteDescription) try { await this.pc.addIceCandidate(m.cand); } catch { /* ignore */ }
       else if (this.iceQ.length < 64) this.iceQ.push(m.cand);
@@ -618,7 +892,18 @@ class NetRoom {
         this.ansSent = true;
         this.bus?.sendLocal({ t: 'answer', to: this.peerId, sdp, offerId: this.offerId });
         if (this.offerId) this.bus?.replyAnswer?.(this.peerId, this.offerId, sdp);
+        this.armP2pFallback();
       } catch (e) { if (gen === this.gen) { this.emit('error', 'Ошибка подключения к хосту'); this.disconnect('Ошибка подключения'); } }
+    } else if (m.t === 'relay_go') {
+      if (this.connected || m.from !== this.peerId) return;
+      if (this.offerId && m.offerId !== this.offerId) return;
+      if (!MQTT_RELAYS.includes(m.url) || typeof m.sid !== 'string' || !/^[A-Z0-9]{6,16}$/.test(m.sid)) return;
+      if (this.relay && this.relayUrl === m.url && this.relaySid === m.sid) return;
+      clearTimeout(this.p2pT); this.p2pT = null;
+      clearInterval(this.relayRetryT); this.relayRetryT = null;
+      this.relayUrl = m.url; this.relaySid = m.sid;
+      this.setStatus('connecting', 'Подключаемся через ретранслятор…');
+      this.openRelay(m.url, m.sid);
     } else if (m.t === 'ice' && m.from === this.peerId && validCand(m.cand)) {
       if (this.pc?.remoteDescription) try { await this.pc.addIceCandidate(m.cand); } catch { /* ignore */ }
       else if (this.iceQ.length < 64) this.iceQ.push(m.cand);
@@ -678,13 +963,22 @@ class NetRoom {
 
   /* ── Передача данных в гонке ── */
   sendCtrl(obj) {
+    if (this.viaRelay) return !!this.relay?.sendCtrl(JSON.stringify(obj));
     if (this.ctrl?.readyState !== 'open') return false;
     try { this.ctrl.send(JSON.stringify(obj)); return true; } catch { return false; }
   }
   sendState(now, st) {
-    if (this.stateCh?.readyState !== 'open' || now - this.sendAt < 38) return false;
+    const minDt = this.viaRelay ? (this.relay?.stateInterval || 55) : 38;
+    if (now - this.sendAt < minDt) return false;
+    if (this.viaRelay) {
+      if (!this.relay?.ready) return false;
+      this.sendAt = now;
+      packState(this.tx, st, ++this.seq);
+      return this.relay.sendStateBytes(this.txBytes);
+    }
+    if (this.stateCh?.readyState !== 'open') return false;
     this.sendAt = now;
-    packState(this.tx, { ...st, seq: ++this.seq });
+    packState(this.tx, st, ++this.seq);
     try { this.stateCh.send(this.tx.buffer); return true; } catch { return false; }
   }
   disconnect(reason) {
@@ -695,13 +989,13 @@ class NetRoom {
   close() {
     this.gen++;
     clearInterval(this.pingT); clearInterval(this.retryT); clearTimeout(this.joinT); clearTimeout(this.lockT);
+    clearTimeout(this.p2pT); clearInterval(this.relayRetryT); clearTimeout(this.relayWatchT);
     this.bus?.close();
-    if (this.ctrl) { this.ctrl.onopen = this.ctrl.onclose = this.ctrl.onmessage = null; try { this.ctrl.close(); } catch { /* ignore */ } }
-    if (this.stateCh) { this.stateCh.onopen = this.stateCh.onclose = this.stateCh.onmessage = null; try { this.stateCh.close(); } catch { /* ignore */ } }
-    if (this.pc) { this.pc.onicecandidate = this.pc.onconnectionstatechange = this.pc.ondatachannel = null; try { this.pc.close(); } catch { /* ignore */ } }
+    if (this.relay) { if (this.viaRelay && this.relay.ready) this.relay.sendBye(); this.relay.close(); this.relay = null; }
+    this.closePC();
     this.resetVars();
   }
 }
 
-ND.net = { NetRoom, RemoteCar, SignalBus, MQTT_RELAYS, WT_TRACKERS, mqttCodec: { connect: mqttConnect, sub: mqttSub, pub: mqttPub, decode: mqttDecode }, packState, unpackState, encodeSignal, decodeSignal, randCode, normCode, roomHash };
+ND.net = { NetRoom, RemoteCar, SignalBus, MqttDataLink, MQTT_RELAYS, WT_TRACKERS, mqttCodec: { connect: mqttConnect, sub: mqttSub, pub: mqttPub, pubBin: mqttPubBin, decode: mqttDecode }, packState, unpackState, encodeSignal, decodeSignal, randCode, normCode, roomHash };
 })();

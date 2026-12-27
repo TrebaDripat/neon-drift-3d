@@ -548,3 +548,136 @@ test('MpPanel сохраняет код комнаты и сбрасывает �
   panel.sync();
   assert.match(dlg.innerHTML, /value="K7M4P9"/, 'код из ссылки должен оставаться в поле ввода для повторной попытки');
 });
+
+test('MqttDataLink и автопереключение на WSS-ретранслятор при отказе прямого P2P (NAT/CGNAT)', () => {
+  // Виртуальный MQTT-брокер в памяти: маршрутизирует PUBLISH по топикам между двумя MqttDataLink
+  const subs = new Map();
+  class BrokerWS {
+    constructor(url) { this.url = url; this.readyState = 1; this.topic = ''; }
+    send(data) {
+      const u = data instanceof Uint8Array ? data : new Uint8Array(data);
+      const t = u[0] >> 4;
+      if (t === 1) this.onmessage?.({ data: new Uint8Array([0x20, 0x02, 0x00, 0x00]).buffer }); // CONNACK
+      else if (t === 8) {
+        const len = (u[4] << 8) | u[5];
+        this.topic = Buffer.from(u.subarray(6, 6 + len)).toString('utf8');
+        if (!subs.has(this.topic)) subs.set(this.topic, new Set());
+        subs.get(this.topic).add(this);
+        this.onmessage?.({ data: new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]).buffer }); // SUBACK
+      } else if (t === 3) {
+        let i = 1, mul = 1, b; do { b = u[i++]; mul *= 128; } while (b & 128);
+        const tlen = (u[i] << 8) | u[i + 1];
+        const topic = Buffer.from(u.subarray(i + 2, i + 2 + tlen)).toString('utf8');
+        for (const peer of subs.get(topic) || []) peer.onmessage?.({ data: u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) });
+      }
+    }
+    close() { this.readyState = 3; if (this.topic) subs.get(this.topic)?.delete(this); }
+  }
+
+  let hostOpen = 0, guestOpen = 0, guestLeave = '';
+  const hostMsgs = [], guestMsgs = [];
+  const host = new net.NetRoom({ open: o => { if (o.relay) hostOpen++; }, msg: m => hostMsgs.push(m) });
+  const guest = new net.NetRoom({ open: o => { if (o.relay) guestOpen++; }, msg: m => guestMsgs.push(m), leave: r => { guestLeave = r; } });
+
+  // Имитируем состояние после обмена SDP, когда P2P не пробил NAT
+  const relayUrl = net.MQTT_RELAYS[0];
+  host.role = 'host'; host.code = 'NAT999'; host.status = 'connecting'; host.peerId = 'G1'; host.offerId = 'O1';
+  guest.role = 'guest'; guest.code = 'NAT999'; guest.status = 'connecting'; guest.peerId = 'H1'; guest.offerId = 'O1';
+  host.bus = { WS: BrokerWS, openMqttUrls: () => [relayUrl], sendLocal: m => guest.onGuestSignal({ ...m, from: 'H1' }), close() {} };
+  guest.bus = { WS: BrokerWS, openMqttUrls: () => [relayUrl], sendLocal: m => host.onHostSignal({ ...m, from: 'G1' }), close() {} };
+
+  try {
+    // Проверка безопасности: чужой URL или инъекция топика в relay_go строго отклоняются
+    guest.onGuestSignal({ t: 'relay_go', from: 'H1', offerId: 'O1', url: 'wss://evil.example/mqtt', sid: 'ABCDEF123456' });
+    assert.equal(guest.relay, null);
+    guest.onGuestSignal({ t: 'relay_go', from: 'H1', offerId: 'O1', url: relayUrl, sid: '../bad/#' });
+    assert.equal(guest.relay, null);
+
+    // Гость инициирует fallback -> хост выбирает общий брокер и шлёт relay_go -> оба открывают MqttDataLink
+    guest.startRelayFallback();
+    assert.ok(host.relay && guest.relay, 'оба игрока должны открыть MqttDataLink');
+    assert.equal(guest.relayRetryT, null, 'синхронный relay_go не должен оставлять лишний таймер relayRetryT');
+    assert.equal(host.pc, null);
+    assert.equal(guest.pc, null);
+    host.relay.ws.onopen();
+    guest.relay.ws.onopen();
+
+    assert.equal(host.connected, true);
+    assert.equal(guest.connected, true);
+    assert.equal(host.viaRelay, true);
+    assert.equal(guest.viaRelay, true);
+    assert.equal(host.relay.readyT, null, 'после готовности readyT должен быть очищен');
+    assert.equal(guest.relay.readyT, null, 'после готовности readyT должен быть очищен');
+    assert.equal(hostOpen, 1);
+    assert.equal(guestOpen, 1);
+    assert.equal(host.peer.delay, 105);
+
+    // Контрольные JSON-сообщения и 48-байтная бинарная телеметрия ходят в обе стороны без потерь
+    assert.equal(host.sendCtrl({ t: 'cfg', cfg: { track: 'winter', time: 'night', contact: true } }), true);
+    assert.equal(guest.sendCtrl({ t: 'hello', car: 'merc', paint: 'red', ready: true }), true);
+    assert.equal(guestMsgs.length, 1);
+    assert.equal(guestMsgs[0].cfg.time, 'night');
+    assert.equal(host.peer.car, 'merc');
+
+    const now = performance.now();
+    assert.equal(host.sendState(now + 100, { t: 1.5, x: -2.5, y: 0.4, z: -120, h: 0.25, u: 24, v: -1.5, r: 0.1, s: 120, hull: 95, brake: true, skid: 0.6 }), true);
+    const sample = guest.peer.sample(performance.now());
+    assert.equal(sample.live, true);
+    assert.ok(Math.abs(sample.z - (-120)) < 1e-3 && Math.abs(sample.u - 24) < 1e-3 && sample.brake === true);
+
+    // При закрытии хоста гость мгновенно получает bye и выходит
+    host.close();
+    assert.equal(guest.connected, false);
+    assert.match(guestLeave, /вышел из комнаты/);
+  } finally {
+    host.close();
+    guest.close();
+  }
+
+  // Регрессия утечки readyT при throw в probe() + PUBLISH до SUBACK + переключение брокера хостом под гостя
+  let failSent = 0;
+  class ThrowProbeWS {
+    constructor() { this.readyState = 1; }
+    send(d) { if ((d[0] >> 4) === 3) { failSent++; throw new Error('broken pipe'); } }
+    close() { this.readyState = 3; }
+  }
+  const brokenLink = new net.MqttDataLink(net.MQTT_RELAYS[2], 't/pub', 't/sub', {}, ThrowProbeWS);
+  brokenLink.ws.onmessage({ data: new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]).buffer }); // SUBACK -> probe throws
+  assert.equal(failSent, 1);
+  assert.equal(brokenLink.closed, true);
+  assert.equal(brokenLink.readyT, null, 'throw в probe() не должен оставлять утекающий readyT');
+  brokenLink.close();
+
+  // PUBLISH до SUBACK (разрешено MQTT 3.1.1) выставляет subbed=true, а bye до ready игнорируется
+  let earlyCtrlOk = false, readyCalls = 0;
+  class EarlyPubWS {
+    constructor() { this.readyState = 1; this.sent = []; }
+    send(d) { this.sent.push(d); }
+    close() { this.readyState = 3; }
+  }
+  const early = new net.MqttDataLink(net.MQTT_RELAYS[2], 't/p', 't/s', {
+    onReady() { readyCalls++; earlyCtrlOk = early.sendCtrl('{"t":"hello"}'); }
+  }, EarlyPubWS);
+  const byeBin = new Uint8Array([2, ...Buffer.from('{"t":"bye"}')]);
+  early.ws.onmessage({ data: net.mqttCodec.pubBin('t/s', byeBin).buffer });
+  assert.equal(readyCalls, 0, 'bye до готовности не должен переводить канал в ready');
+  early.ws.onmessage({ data: net.mqttCodec.pubBin('t/s', new Uint8Array([3])).buffer });
+  assert.equal(readyCalls, 1);
+  assert.equal(earlyCtrlOk, true, 'sendCtrl внутри onReady при раннем PUBLISH должен сработать');
+  assert.equal(early.stateInterval, 100, 'для EMQX интервал отправки ограничен 100 мс');
+  early.close();
+
+  // Хост перевыбирает брокер, если начал с MQTT_RELAYS[0], а гость прислал relay_req с доступным только MQTT_RELAYS[1]
+  const h2 = new net.NetRoom(), sentGo = [];
+  h2.role = 'host'; h2.code = 'SW1234'; h2.status = 'connecting'; h2.peerId = 'G2'; h2.offerId = 'O2';
+  h2.bus = { WS: EarlyPubWS, openMqttUrls: () => [net.MQTT_RELAYS[0], net.MQTT_RELAYS[1]], sendLocal: m => sentGo.push(m), clearOffer() {}, close() {} };
+  try {
+    h2.startRelayFallback(); // вслепую выбрал [0]
+    assert.equal(h2.relayUrl, net.MQTT_RELAYS[0]);
+    h2.onHostSignal({ t: 'relay_req', from: 'G2', offerId: 'O2', relays: [net.MQTT_RELAYS[1]] });
+    assert.equal(h2.relayUrl, net.MQTT_RELAYS[1], 'хост должен переключиться на общий с гостем брокер');
+    assert.equal(sentGo[sentGo.length - 1].url, net.MQTT_RELAYS[1]);
+  } finally {
+    h2.close();
+  }
+});
